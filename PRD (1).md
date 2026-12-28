@@ -65,15 +65,15 @@ Every possible combination is scored, and the strongest are chosen under these r
 
 | Rule | Detail |
 |---|---|
-| **Stay in the usual range** | Each number falls in the middle 70% of recent results for its position. Not used for digit games. |
-| **No repeats across suggestions** | A number is used once per position across the 10 suggestions, or twice in digit games. |
+| **Stay in the usual range** | Each number falls in the middle 70% of recent results for its position. If those numbers run out, the range is widened. Not used for digit games. |
+| **Every suggestion is unique** | No two suggestions for a game share a main number. Digit games have only ten digits, so there two suggestions may match in one position at most. |
 | **No repeats from the last draw** | Numbers from the latest draw are left out. In digit games, the same digit is not used in the same position. |
 | **No double digits** | In digit games, the same digit never appears twice in a row. |
 | **Pairs follow the trend** | The share of suggestions with a back-to-back pair matches the share of recent draws that had one, in the positions where pairs have been landing. If there was any pair in the window, at least one suggestion has one. |
 
 If a game has too few numbers to meet every rule, the limits are relaxed as little as possible.
 
-**Bonus:** the five hottest letters or zodiac signs are rotated across the suggestions. Kapruka super numbers use the hot, order and hovering cues, with a different one on each suggestion.
+**Bonus:** each suggestion gets a different letter or zodiac sign, hottest first. Kapruka super numbers use the hot, order and hovering cues, also with a different one on each suggestion.
 
 ```
 Last 45 days -> four cues per position -> score every combination -> 10 suggestions
@@ -128,13 +128,13 @@ Average numbers matched per suggestion over the last 150 draws of each game (Dec
 
 | Lottery | Predictor | Random |
 |---|---|---|
-| Shanida Wasana | 0.201 | 0.200 |
-| Lagna Wasana | 0.266 | 0.258 |
-| Sasiri | 0.205 | 0.180 |
+| Shanida Wasana | 0.195 | 0.200 |
+| Lagna Wasana | 0.253 | 0.258 |
+| Sasiri | 0.199 | 0.180 |
 | Ada Kotipathi | 0.210 | 0.211 |
 | Supiri Dhana Sampatha | 0.630 | 0.600 |
-| Super Ball | 0.178 | 0.200 |
-| Jaya Sampatha | 0.421 | 0.400 |
+| Super Ball | 0.177 | 0.200 |
+| Jaya Sampatha | 0.414 | 0.400 |
 | Kapruka | 0.223 | 0.213 |
 
 Overall this is about the same as random. Some games came out slightly above and some below, as luck would produce.

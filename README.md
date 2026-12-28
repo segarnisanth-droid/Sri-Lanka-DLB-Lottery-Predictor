@@ -28,8 +28,8 @@ It uses a rolling 45-day window and looks at each position (1st number, 2nd numb
 
 Then it:
 
-1. **Scores every possible combination** and keeps the 10 strongest that are not near-copies. Nothing is picked at random, so the same results always give the same suggestions.
-2. **Avoids repeats.** Each number is used once per position across the 10 suggestions (twice in the digit games), and numbers from the latest draw are left out.
+1. **Scores every possible combination** and keeps the strongest 10 that share no numbers. Nothing is picked at random, so the same results always give the same suggestions.
+2. **Makes every suggestion unique.** No two suggestions for a game share a main number, letter, zodiac sign or super number. Digit games have only ten digits, so there two suggestions may match in one position at most. Numbers from the latest draw are left out.
 3. **Follows the pair trend.** The share of suggestions with a back-to-back pair matches the share of recent draws that had one.
 4. **Learns daily.** It grades its earlier suggestions and adjusts how much each cue counts for each lottery.
 

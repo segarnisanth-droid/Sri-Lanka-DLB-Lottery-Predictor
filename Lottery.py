@@ -918,7 +918,7 @@ PRIOR_DRAWS = 20.0  # evidence needed before a trend counts fully
 SOFTEN = 0.5  # stops one freak result from dominating
 MIN_STRENGTH = 0.5  # every cue always counts at least this much in tickets
 BAND_PERCENTILES = (15, 85)  # ticket numbers stay in this L45 band per position
-BONUS_POOL = 5  # how many of the hottest letters / zodiacs to use
+WIDER_BANDS = ((5, 95), (0, 100))  # used only if the usual band runs out
 
 
 def _recency_weights(
@@ -977,6 +977,7 @@ def measure_cues(
       "seq_count": np.zeros(max(pick_count - 1, 0), dtype=int),
       "pair_rate": 0.0,
       "band": [(0, n_vals - 1)] * pick_count,
+      "wider_bands": [],
       "last": None,  # latest draw, as value indexes
   }
   if n == 0:
@@ -986,9 +987,12 @@ def measure_cues(
 
   cues["last"] = x[-1]
   if not digit_mode:  # digit games are not listed low to high
-    cues["band"] = [
-        tuple(int(v) for v in np.percentile(x[:, p], BAND_PERCENTILES))
-        for p in range(pick_count)
+    cues["band"], *cues["wider_bands"] = [
+        [
+            tuple(int(v) for v in np.percentile(x[:, p], limits))
+            for p in range(pick_count)
+        ]
+        for limits in (BAND_PERCENTILES, *WIDER_BANDS)
     ]
 
   def counts(half_life):
@@ -1111,8 +1115,8 @@ def pick_tickets(
 ) -> List[List[int]]:
   """The highest-scoring tickets, without repeating numbers.
 
-  - A number is used only once per position across the tickets (twice in digit
-    games, which have only ten digits to share out).
+  - No two tickets share a number. Digit games have only ten digits to share
+    out, so there two tickets may match in one position at most.
   - Numbers from the latest draw are left out (digit games: the same digit in
     the same position).
   - Digit games: no digit twice in a row, such as 5 5.
@@ -1126,13 +1130,9 @@ def pick_tickets(
   score = np.zeros(table.shape[1])
   pairs_in = np.zeros(table.shape[1], dtype=np.int8)  # pairs per ticket
   pair_slot = np.full(table.shape[1], -1, dtype=np.int8)
-  in_band = np.ones(table.shape[1], dtype=bool)
   allowed = np.ones(table.shape[1], dtype=bool)
   for pos in range(k):
     score += unary[pos][table[pos]]
-    in_band &= (table[pos] >= cues["band"][pos][0]) & (
-        table[pos] <= cues["band"][pos][1]
-    )
     if cues["last"] is not None:
       old = cues["last"][pos] if digit_mode else cues["last"]
       allowed &= ~np.isin(table[pos], old)
@@ -1144,68 +1144,64 @@ def pick_tickets(
       pairs_in += is_next
       pair_slot[is_next] = pos - 1
 
+  max_shared = 1 if digit_mode else 0
   # Fewest uses per number that still leaves enough numbers to go round.
   use_cap = -(-tickets // (cues["n_vals"] - 1)) if digit_mode else 1
   chosen: List[Tuple[float, List[int]]] = []
   used = np.zeros((k, cues["n_vals"]), dtype=int)
 
-  def shortlist(mask: np.ndarray, cap: int) -> np.ndarray:
-    """Best remaining tickets, strongest first, without used-up numbers."""
-    free = mask.copy()
+  def within(band) -> np.ndarray:
+    ok = np.ones(table.shape[1], dtype=bool)
+    for pos, (low, high) in enumerate(band):
+      ok &= (table[pos] >= low) & (table[pos] <= high)
+    return ok
+
+  def overlap(cand: np.ndarray, t: List[int]) -> np.ndarray:
+    """How many numbers each candidate shares with ticket t."""
+    if digit_mode:
+      return (cand == np.array(t)[:, None]).sum(axis=0)
+    member = np.zeros(cues["n_vals"], dtype=np.int8)
+    member[t] = 1
+    return member[cand].sum(axis=0)
+
+  def usable(cand: np.ndarray, limit: int, cap: int) -> np.ndarray:
+    """Candidates that keep every rule against the tickets chosen so far."""
+    ok = np.ones(cand.shape[1], dtype=bool)
     for pos in range(k):
-      free &= (used[pos] < cap)[table[pos]]
-    pool = np.flatnonzero(free)
-    if len(pool) > 20000:
-      pool = pool[np.argpartition(-score[pool], 20000)[:20000]]
-    return pool[np.argsort(-score[pool], kind="stable")]
-
-  def take_from(pool: np.ndarray, how_many: int, max_shared: int, cap: int):
-    """Take tickets in score order; returns how many were taken."""
-    cand = table[:, pool]
-    ok = np.ones(len(pool), dtype=bool)
-
-    def block(t):
-      same = (
-          (cand == np.array(t)[:, None]).sum(axis=0)
-          if digit_mode
-          else np.isin(cand, t).sum(axis=0)
-      )
-      ok[same > max_shared] = False
-
+      ok &= (used[pos] < cap)[cand[pos]]
     for _, t in chosen:
-      block(t)
-    taken = 0
-    while taken < how_many and ok.any():
-      i = int(np.argmax(ok))
-      t = [int(v) for v in cand[:, i]]
-      chosen.append((float(score[pool[i]]), t))
-      used[np.arange(k), t] += 1
-      taken += 1
-      block(t)
-      for pos in range(k):
-        ok[(used[pos] >= cap)[cand[pos]]] = False
-    return taken
+      ok &= overlap(cand, t) <= limit
+    return ok
 
-  def take(mask: np.ndarray, how_many: int) -> None:
-    # Strict limits first; relax only if there are not enough tickets.
-    for max_shared, cap in (
-        (k - 2, use_cap),
-        (k - 2, use_cap + 1),
-        (k - 1, tickets),
-    ):
-      while how_many > 0:
-        taken = take_from(shortlist(mask, cap), how_many, max_shared, cap)
-        if not taken:
-          break
-        how_many -= taken
+  def take(mask: np.ndarray, how_many: int, limit: int, cap: int) -> None:
+    """Add up to how_many tickets, strongest first."""
+    while how_many > 0:
+      pool = np.flatnonzero(mask)
+      pool = pool[usable(table[:, pool], limit, cap)]
+      if len(pool) > 20000:
+        pool = pool[np.argpartition(-score[pool], 20000)[:20000]]
+      pool = pool[np.argsort(-score[pool], kind="stable")]
+      if not len(pool):
+        return
+      while how_many > 0 and len(pool):
+        t = [int(v) for v in table[:, pool[0]]]
+        chosen.append((float(score[pool[0]]), t))
+        used[np.arange(k), t] += 1
+        how_many -= 1
+        pool = pool[usable(table[:, pool], limit, cap)]
 
+  usual = within(cues["band"]) & allowed
   for slot, how_many in enumerate(_pair_plan(cues, tickets)):
     if how_many:
       one_pair_here = (pairs_in == 1) & (pair_slot == slot)
-      take(one_pair_here & in_band & allowed, how_many)
-  take((pairs_in == 0) & in_band & allowed, tickets - len(chosen))
-  if len(chosen) < tickets:  # very narrow bands: fill up from all tickets
-    take(allowed, tickets - len(chosen))
+      take(one_pair_here & usual, how_many, max_shared, use_cap)
+  no_pair = (pairs_in == 0) & allowed
+  take(no_pair & usual, tickets - len(chosen), max_shared, use_cap)
+  # Out of numbers: widen the band before letting tickets share numbers.
+  for band in cues["wider_bands"]:
+    take(no_pair & within(band), tickets - len(chosen), max_shared, use_cap)
+  for limit in range(max_shared, k):
+    take(allowed, tickets - len(chosen), limit, use_cap + limit)
   chosen.sort(key=lambda c: -c[0])
   return [[v + cues["lo"] for v in t] for _, t in chosen]
 
@@ -1240,16 +1236,16 @@ def super_number_draws(draws: List[Dict], super_max: int = 40) -> List[Dict]:
 def pick_bonuses(
     draws: List[Dict], bonus_type: str, tickets: int, super_max: int = 40
 ) -> List[str]:
-  """Rotate the hottest letters / zodiacs / super numbers over the tickets."""
+  """The hottest letters / zodiacs / super numbers, a different one per ticket."""
   if bonus_type == "none":
     return [""] * tickets
   w = _recency_weights(draws, HOT_HALF_LIFE)
   labels = ZODIACS if bonus_type == "zodiac" else LETTERS
   seen = [_split_kapruka(str(d["bonus"]).upper())[0] for d in draws]
-  top = _hot_labels(seen, labels, w)[:BONUS_POOL]
+  top = _hot_labels(seen, labels, w)[: max(tickets, 1)]
   if bonus_type != "kapruka":
     return [top[i % len(top)] for i in range(tickets)]
-  # Super numbers: a different one per ticket, never the latest one.
+  # Super numbers: never the latest one.
   cues = measure_cues(super_number_draws(draws, super_max), 1, super_max, False)
   score = (cues["hot"] + cues["order"] + cues["zone"])[0]
   if cues["last"] is not None:
@@ -1257,7 +1253,7 @@ def pick_bonuses(
   supers = [int(v) + 1 for v in np.argsort(-score, kind="stable")]
   supers = supers[: min(max(tickets, 1), super_max - 1)]
   return [
-      f"{top[(i + i // BONUS_POOL) % len(top)]}-{supers[i % len(supers)]:02d}"
+      f"{top[i % len(top)]}-{supers[i % len(supers)]:02d}"
       for i in range(tickets)
   ]
 
