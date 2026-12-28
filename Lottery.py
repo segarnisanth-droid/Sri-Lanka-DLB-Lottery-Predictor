@@ -1,54 +1,52 @@
-"""DLB lottery results tracker, ticket generator and daily learner (one file).
+"""DLB lottery results tracker, trend ticket generator and daily learner.
 
 Usage:
-    python3 dlb_lottery.py            # daily learner (recommended, run daily)
-    python3 dlb_lottery.py --fixed    # fixed trend settings, no learning
+    python3 Lottery.py              # daily learner (recommended, run daily)
+    python3 Lottery.py --fixed      # all four cues at equal strength
+    python3 Lottery.py --backtest   # test the method on past draws
 
-PART 1 - scraper + model (was dlb_l45.py)
-  Fetches the last 45 days of results for 8 DLB lotteries from www.dlb.lk
-  (history pages + the latest draw on the main results page), parses numbers
-  and bonuses (letter / zodiac / Kapruka letter-super), and builds a
-  recency-weighted "hot number" model with an AR(1) sum target.
+PART 1 - scraper: fetches results for 8 DLB lotteries from www.dlb.lk.
 
-PART 2 - daily learner (was dlb_learn.py)
-  Each run:
-  1. Fetches the last FETCH_DAYS of draws and merges them into a growing
-     history file per game (dlb_data/<game>_history.csv).
-  2. Grades yesterday's logged tickets against the real draw
-     (dlb_data/prediction_scores.csv).
-  3. Learns from every draw it has not seen yet. 37 "experts" (36 settings of
-     half-life x hot-power x prior strength, plus a pure-random baseline)
-     each predict that draw from the 45 days before it, and are scored by the
-     log-probability they gave the numbers that actually came out, relative
-     to pure random (0 = random, > 0 = better than random). Expert weights
-     are updated by Bayesian averaging with a forgetting factor.
-     State is saved in dlb_data/learning_state.json.
-  4. Generates tickets from the weighted mix of experts on the current L45
-     window, logs them (dlb_data/predictions.csv) and prints them.
+PART 2 - trend model: measures four cues per position over the last 45 days
+  (hot numbers, back-to-back pairs, low/high order, hovering range), scores
+  every possible combination and keeps the strongest. See "TREND MODEL".
 
-Keep the dlb_data folder between runs: it is the learner's memory.
+PART 3 - daily learner: each run
+  1. merges new draws into dlb_data/<game>_history.csv,
+  2. grades earlier tickets (dlb_data/prediction_scores_v2.csv),
+  3. replays each new draw to learn how strong each cue should be for that
+     lottery (dlb_data/learning_state_v2.json),
+  4. prints the trends and tickets, and logs the tickets
+     (dlb_data/predictions_v2.csv).
 
-Honest note: DLB draws are random. The learner measures its own skill against
-random guessing. Expect it to hover around 0; it adapts which settings it
-uses, but it cannot make draws predictable.
+Keep the dlb_data folder between runs: it is the learner's memory. The _v2
+files are separate from the old algorithm's, so results are not mixed.
+
+Honest note: the tickets follow the trends of the last 45 days, but DLB draws
+are random and past trends do not make a number more likely. "Skill vs random"
+and --backtest show how the method really does. Expect ticket matches close to
+random, and skill slightly below 0, because the cues are kept switched on even
+when they do not predict.
 """
 
 import json
 import os
 import re
 import sys
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta
+from math import comb
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urljoin
 
 import numpy as np
 import pandas as pd
 import requests
-from scipy.stats import chisquare
 
 
 # =====================================================================
-# PART 1 - scraper, parser, trend model, ticket generator
+# PART 1 - scraper and parser
 # =====================================================================
 
 BASE_URL = "https://www.dlb.lk/"
@@ -889,341 +887,461 @@ def track_kapruka_l45(
   return pd.DataFrame(records)
 
 
-def _ar1_sum(
-    draw_sums: List[float], default_sum: float, lo: float, hi: float,
-    ts_blend: float,
-) -> float:
-  if len(draw_sums) >= 2:
-    y = np.array(draw_sums, dtype=float)
-    y_prev, y_curr = y[:-1], y[1:]
-    denom = float(np.sum((y_prev - np.mean(y_prev)) ** 2))
-    if denom > 1e-9:
-      phi = float(
-          np.sum((y_prev - np.mean(y_prev)) * (y_curr - np.mean(y_curr)))
-          / denom
-      )
-      phi = float(np.clip(phi, -0.85, 0.95))
-    else:
-      phi = 0.25
-    mu = float(np.mean(y))
-    ar1_next = mu + phi * (y[-1] - mu)
-    ewm_val = float(
-        pd.Series(y).ewm(span=min(7, len(y)), adjust=False).mean().iloc[-1]
-    )
-    return float(
-        np.clip((1.0 - ts_blend) * ar1_next + ts_blend * ewm_val, lo, hi)
-    )
-  if len(draw_sums) == 1:
-    return float(draw_sums[0])
-  return default_sum
+# =====================================================================
+# TREND MODEL - four cues, each measured per position in the L45 window
+# =====================================================================
+#
+# DLB lists the main numbers from low to high, so "1st number", "2nd
+# number", ... are separate positions with their own behaviour. Each cue
+# gives a multiplier: how much more (or less) often something happened in the
+# window than an even draw would produce at that position. 1.0 = no trend.
+#
+#   hot    exact numbers that came repeatedly at that position (cue 1)
+#   seq    back-to-back neighbours such as 24,25, per slot (cue 2)
+#   order  the broad low/high band each position lands in (cue 3)
+#   zone   the narrow range a position hovers in lately, e.g. 30-36, plus how
+#          often a number from the last draw repeats (cue 4)
+#
+# score(ticket) = hot^a * seq^b * order^c * zone^d, multiplied over positions.
+# The strengths a, b, c, d are learned per lottery. Every possible combination
+# is scored and the strongest ones become tickets, using only numbers inside
+# each position's usual band (so the 1st number stays low and the last stays
+# high). Learning can raise or lower a cue but never switch it off. Nothing is
+# random, so the same results always give the same tickets.
+
+CUES = ("hot", "seq", "order", "zone")
+HOT_HALF_LIFE = 20.0  # days; newer draws count more
+ZONE_HALF_LIFE = 10.0  # days; "where is it hovering lately"
+ORDER_WIDTH = 0.10  # band width as a share of the number range
+ZONE_WIDTH = 0.04  # about +/-3 on a 1-75 game, i.e. a 30-36 style range
+PRIOR_DRAWS = 20.0  # evidence needed before a trend counts fully
+SOFTEN = 0.5  # stops one freak result from dominating
+MIN_STRENGTH = 0.5  # every cue always counts at least this much in tickets
+BAND_PERCENTILES = (15, 85)  # ticket numbers stay in this L45 band per position
+BONUS_POOL = 5  # how many of the hottest letters / zodiacs to use
 
 
 def _recency_weights(
-    l45_draws: List[Dict], half_life_days: Optional[float]
+    draws: List[Dict], half_life_days: Optional[float]
 ) -> np.ndarray:
-  """Weight each draw by age inside the L45 window (newest draw = 1.0).
-
-  weight = 0.5 ** (age_days / half_life_days), rescaled so the weights
-  average 1.0. The total evidence then still equals the number of draws,
-  so alpha_prior keeps the same meaning. half_life_days=None -> flat.
-  """
-  n = len(l45_draws)
-  if n == 0:
-    return np.zeros(0)
-  if not half_life_days:
+  """Weight by age (newest = heaviest), rescaled to average 1.0."""
+  n = len(draws)
+  if n == 0 or not half_life_days:
     return np.ones(n)
-  dates = [datetime.strptime(d["date"], "%Y-%m-%d") for d in l45_draws]
+  dates = [datetime.strptime(d["date"], "%Y-%m-%d") for d in draws]
   latest = max(dates)
   ages = np.array([(latest - dt).days for dt in dates], dtype=float)
   w = np.power(0.5, ages / float(half_life_days))
   return w * n / w.sum()
 
 
-def _window_seed(l45_draws: List[Dict], game_idx: int) -> int:
-  """Seed tied to the L45 window: same data -> same tickets; new draw -> new."""
-  if not l45_draws:
-    return 100 + game_idx * 17
-  last = max(l45_draws, key=lambda r: (r["date"], r["draw_no"]))
-  return int(last["date"].replace("-", "")) * 1000 + last["draw_no"] % 1000 + (
-      game_idx * 17
-  )
-
-
-def fit_l45_model(
-    l45_draws: List[Dict],
-    pick_count: int,
-    max_ball: int,
-    alpha_prior: float = 1.25,
-    ts_blend: float = 0.35,
-    hot_power: float = 2.0,
-    digit_mode: bool = False,
-    half_life_days: Optional[float] = 15.0,
-) -> Dict:
-  weights = _recency_weights(l45_draws, half_life_days)
+def _position_baseline(pick_count: int, n_vals: int, digit_mode: bool):
+  """Chance of each value at each position in an even draw."""
   if digit_mode:
-    return _fit_digit_model(
-        l45_draws, pick_count, alpha_prior, ts_blend, hot_power, weights
-    )
+    return np.full((pick_count, n_vals), 1.0 / n_vals)
+  total = comb(n_vals, pick_count)
+  return np.array([
+      [
+          comb(v, pos) * comb(n_vals - 1 - v, pick_count - 1 - pos) / total
+          for v in range(n_vals)
+      ]
+      for pos in range(pick_count)
+  ])
 
-  balls = np.arange(1, max_ball + 1)
-  n_balls = len(balls)
 
-  num_counts = {int(k): 0 for k in range(1, max_ball + 1)}
-  trend_counts = np.zeros(n_balls, dtype=float)
-  draw_sums: List[float] = []
-
-  for d, w in zip(l45_draws, weights):
-    draw_sums.append(float(d["sum"]))
-    for n in d["nums"]:
-      if 1 <= n <= max_ball:
-        num_counts[int(n)] += 1
-        trend_counts[int(n) - 1] += w
-
-  # Raw counts for the chi-square test (it needs real counts);
-  # recency-weighted counts for the trend model.
-  obs_freq = np.array([num_counts[int(b)] for b in balls], dtype=float)
-  total_picks = float(obs_freq.sum())
-
-  if total_picks > 0:
-    expected = np.full(n_balls, total_picks / n_balls, dtype=float)
-    chi2_stat, p_val = chisquare(f_obs=obs_freq, f_exp=expected)
-  else:
-    chi2_stat, p_val = 0.0, 1.0
-
-  ar1_sum = _ar1_sum(
-      draw_sums,
-      default_sum=float(pick_count * (max_ball + 1) / 2.0),
-      lo=pick_count * 1.0,
-      hi=pick_count * float(max_ball),
-      ts_blend=ts_blend,
+def _ratio(observed, expected_share, n_draws: float):
+  """Observed vs expected count, pulled towards 1.0 when evidence is thin."""
+  return (observed + PRIOR_DRAWS * expected_share + SOFTEN) / (
+      (n_draws + PRIOR_DRAWS) * expected_share + SOFTEN
   )
 
-  concentration = alpha_prior * n_balls
-  posterior_mean = (trend_counts + alpha_prior) / (
-      float(trend_counts.sum()) + concentration
-  )
-  hot_scores = np.power(posterior_mean * n_balls, hot_power)
-  ball_probs = hot_scores / np.sum(hot_scores)
 
-  top_idx = np.argsort(-trend_counts, kind="stable")[:6]
-  top_balls = [int(balls[i]) for i in top_idx]
-
-  return {
-      "balls": balls,
-      "obs_freq": obs_freq,
-      "ball_probs": ball_probs,
-      "chi2": float(chi2_stat),
-      "p_val": float(p_val),
-      "ar1_sum": float(ar1_sum),
-      "top_balls": top_balls,
-      "n_draws": len(l45_draws),
-      "digit_mode": False,
-  }
-
-
-def _fit_digit_model(
-    l45_draws: List[Dict],
-    pick_count: int,
-    alpha_prior: float,
-    ts_blend: float,
-    hot_power: float,
-    weights: np.ndarray,
+def measure_cues(
+    draws: List[Dict], pick_count: int, max_ball: int, digit_mode: bool
 ) -> Dict:
-  """Positional model for digit games: one 0-9 distribution per position."""
-  digits = np.arange(0, 10)
-  pos_counts = np.zeros((pick_count, 10), dtype=float)
-  trend_pos = np.zeros((pick_count, 10), dtype=float)
-  draw_sums: List[float] = []
-  for d, w in zip(l45_draws, weights):
-    draw_sums.append(float(d["sum"]))
-    for pos, n in enumerate(d["nums"][:pick_count]):
-      if 0 <= n <= 9:
-        pos_counts[pos, int(n)] += 1
-        trend_pos[pos, int(n)] += w
+  """Log-multipliers for the four cues, from one window of draws."""
+  lo = 0 if digit_mode else 1
+  n_vals = max_ball - lo + 1
+  n = len(draws)
+  base = _position_baseline(pick_count, n_vals, digit_mode)
+  cues = {
+      "lo": lo,
+      "n_vals": n_vals,
+      "pick_count": pick_count,
+      "digit_mode": digit_mode,
+      "base": base,
+      "hot": np.zeros((pick_count, n_vals)),
+      "order": np.zeros((pick_count, n_vals)),
+      "zone": np.zeros((pick_count, n_vals)),
+      "seq": np.zeros(max(pick_count - 1, 0)),
+      "seq_count": np.zeros(max(pick_count - 1, 0), dtype=int),
+      "pair_rate": 0.0,
+      "band": [(0, n_vals - 1)] * pick_count,
+      "last": None,  # latest draw, as value indexes
+  }
+  if n == 0:
+    return cues
+  draws = sorted(draws, key=lambda r: (r["date"], r["draw_no"]))
+  x = np.array([d["nums"] for d in draws], dtype=int) - lo
 
-  pooled = pos_counts.sum(axis=0)
-  total = float(pooled.sum())
-  if total > 0:
-    chi2_stat, p_val = chisquare(
-        f_obs=pooled, f_exp=np.full(10, total / 10.0)
+  cues["last"] = x[-1]
+  if not digit_mode:  # digit games are not listed low to high
+    cues["band"] = [
+        tuple(int(v) for v in np.percentile(x[:, p], BAND_PERCENTILES))
+        for p in range(pick_count)
+    ]
+
+  def counts(half_life):
+    w = _recency_weights(draws, half_life)
+    return np.array([
+        np.bincount(x[:, p], weights=w, minlength=n_vals)
+        for p in range(pick_count)
+    ])
+
+  def band(half_life, width):
+    grid = np.arange(n_vals)
+    kernel = np.exp(
+        -0.5 * ((grid[:, None] - grid[None, :]) / (width * n_vals)) ** 2
     )
-  else:
-    chi2_stat, p_val = 0.0, 1.0
+    return np.log(_ratio(counts(half_life) @ kernel, base @ kernel, n))
 
-  ar1_sum = _ar1_sum(
-      draw_sums,
-      default_sum=pick_count * 4.5,
-      lo=0.0,
-      hi=pick_count * 9.0,
-      ts_blend=ts_blend,
+  cues["hot"] = np.log(_ratio(counts(HOT_HALF_LIFE), base, n))
+  cues["order"] = band(None, ORDER_WIDTH)
+  cues["zone"] = band(ZONE_HALF_LIFE, ZONE_WIDTH)
+
+  if pick_count > 1:
+    is_next = np.diff(x, axis=1) == 1
+    chance = (
+        (n_vals - 1) / n_vals**2 if digit_mode else pick_count / n_vals
+    )
+    cues["seq_count"] = is_next.sum(axis=0)
+    cues["seq"] = np.log(_ratio(is_next.sum(axis=0), chance, n))
+    cues["pair_rate"] = float(is_next.any(axis=1).mean())
+
+  # Exact repeats of the previous draw: usually rare, so measure how rare and
+  # apply that to the numbers of the latest draw.
+  if n > 1:
+    if digit_mode:
+      reps, chance = float((x[1:] == x[:-1]).sum()), pick_count / n_vals
+    else:
+      reps = float(sum(len(set(a) & set(b)) for a, b in zip(x[1:], x[:-1])))
+      chance = pick_count**2 / n_vals
+    repeat = float(np.log(_ratio(reps, chance, n - 1)))
+    if digit_mode:
+      cues["zone"][np.arange(pick_count), x[-1]] += repeat
+    else:
+      cues["zone"][:, x[-1]] += repeat
+  return cues
+
+
+def _combine(cues: Dict, strengths: Dict[str, float]):
+  """(per-position scores, per-slot neighbour bonus) for given strengths."""
+  unary = sum(strengths[c] * cues[c] for c in ("hot", "order", "zone"))
+  return unary, strengths["seq"] * cues["seq"]
+
+
+def log_total(cues: Dict, strengths: Dict[str, float]) -> float:
+  """Log of the summed score of every possible ticket (exact)."""
+  unary, seq = _combine(cues, strengths)
+  forward = np.exp(unary[0])
+  for pos in range(1, cues["pick_count"]):
+    if cues["digit_mode"]:
+      reach = np.full(cues["n_vals"], forward.sum())
+    else:
+      reach = np.concatenate([[0.0], np.cumsum(forward)[:-1]])
+    reach[1:] += forward[:-1] * (np.exp(seq[pos - 1]) - 1.0)
+    forward = reach * np.exp(unary[pos])
+  return float(np.log(forward.sum()))
+
+
+def skill_score(
+    cues: Dict, strengths: Dict[str, float], nums: List[int]
+) -> float:
+  """Log-probability of the real draw relative to random (0 = random)."""
+  unary, seq = _combine(cues, strengths)
+  x = np.array(nums) - cues["lo"]
+  k = cues["pick_count"]
+  score = unary[np.arange(k), x].sum() + seq[np.diff(x) == 1].sum()
+  n_tickets = (
+      cues["n_vals"] ** k if cues["digit_mode"] else comb(cues["n_vals"], k)
   )
+  return float(score - log_total(cues, strengths) + np.log(n_tickets))
 
-  posterior = (trend_pos + alpha_prior) / (
-      trend_pos.sum(axis=1, keepdims=True) + alpha_prior * 10
-  )
-  hot = np.power(posterior * 10, hot_power)
-  pos_probs = hot / hot.sum(axis=1, keepdims=True)
 
-  top_digits = [
-      int(digits[i])
-      for i in np.argsort(-trend_pos.sum(axis=0), kind="stable")[:6]
+_TICKET_CACHE: Dict[Tuple[int, int, bool], np.ndarray] = {}
+
+
+def _all_tickets(n_vals: int, k: int, digit_mode: bool) -> np.ndarray:
+  """Every possible ticket as value indexes, one column per ticket."""
+  key = (n_vals, k, digit_mode)
+  if key not in _TICKET_CACHE:
+    if digit_mode:
+      table = np.indices((n_vals,) * k, dtype=np.int16).reshape(k, -1)
+    else:
+      table = np.arange(n_vals, dtype=np.int16)[None, :]
+      for _ in range(k - 1):
+        room = n_vals - 1 - table[-1]
+        starts = np.repeat(np.cumsum(room) - room, room)
+        step = np.arange(int(room.sum())) - starts
+        table = np.repeat(table, room, axis=1)
+        table = np.vstack([table, (table[-1] + 1 + step).astype(np.int16)])
+    _TICKET_CACHE[key] = table
+  return _TICKET_CACHE[key]
+
+
+def _pair_plan(cues: Dict, tickets: int) -> List[int]:
+  """How many tickets get a back-to-back pair in each slot.
+
+  The total matches the share of draws with a pair (at least one ticket if
+  there was any pair in the window); slots share it by how often they had one.
+  """
+  seen = cues["seq_count"]
+  plan = [0] * len(seen)
+  if not len(seen) or seen.sum() == 0:
+    return plan
+  total = min(tickets, max(1, round(cues["pair_rate"] * tickets)))
+  for _ in range(total):
+    # Next ticket goes to the slot furthest behind its share.
+    plan[int(np.argmax([c / (n + 1) for c, n in zip(seen, plan)]))] += 1
+  return plan
+
+
+def pick_tickets(
+    cues: Dict, strengths: Dict[str, float], tickets: int
+) -> List[List[int]]:
+  """The highest-scoring tickets, without repeating numbers.
+
+  - A number is used only once per position across the tickets (twice in digit
+    games, which have only ten digits to share out).
+  - Numbers from the latest draw are left out (digit games: the same digit in
+    the same position).
+  - Digit games: no digit twice in a row, such as 5 5.
+  Back-to-back pairs such as 24,25 follow the window's trend: the share of
+  tickets with a pair matches the share of draws that had one, and the pairs
+  sit in the slots (1st-2nd, 2nd-3rd, ...) where they have been landing.
+  """
+  k, digit_mode = cues["pick_count"], cues["digit_mode"]
+  table = _all_tickets(cues["n_vals"], k, digit_mode)
+  unary, seq = _combine(cues, strengths)
+  score = np.zeros(table.shape[1])
+  pairs_in = np.zeros(table.shape[1], dtype=np.int8)  # pairs per ticket
+  pair_slot = np.full(table.shape[1], -1, dtype=np.int8)
+  in_band = np.ones(table.shape[1], dtype=bool)
+  allowed = np.ones(table.shape[1], dtype=bool)
+  for pos in range(k):
+    score += unary[pos][table[pos]]
+    in_band &= (table[pos] >= cues["band"][pos][0]) & (
+        table[pos] <= cues["band"][pos][1]
+    )
+    if cues["last"] is not None:
+      old = cues["last"][pos] if digit_mode else cues["last"]
+      allowed &= ~np.isin(table[pos], old)
+    if digit_mode and pos:
+      allowed &= table[pos] != table[pos - 1]
+    if pos:
+      is_next = table[pos] == table[pos - 1] + 1
+      score += seq[pos - 1] * is_next
+      pairs_in += is_next
+      pair_slot[is_next] = pos - 1
+
+  # Fewest uses per number that still leaves enough numbers to go round.
+  use_cap = -(-tickets // (cues["n_vals"] - 1)) if digit_mode else 1
+  chosen: List[Tuple[float, List[int]]] = []
+  used = np.zeros((k, cues["n_vals"]), dtype=int)
+
+  def shortlist(mask: np.ndarray, cap: int) -> np.ndarray:
+    """Best remaining tickets, strongest first, without used-up numbers."""
+    free = mask.copy()
+    for pos in range(k):
+      free &= (used[pos] < cap)[table[pos]]
+    pool = np.flatnonzero(free)
+    if len(pool) > 20000:
+      pool = pool[np.argpartition(-score[pool], 20000)[:20000]]
+    return pool[np.argsort(-score[pool], kind="stable")]
+
+  def take_from(pool: np.ndarray, how_many: int, max_shared: int, cap: int):
+    """Take tickets in score order; returns how many were taken."""
+    cand = table[:, pool]
+    ok = np.ones(len(pool), dtype=bool)
+
+    def block(t):
+      same = (
+          (cand == np.array(t)[:, None]).sum(axis=0)
+          if digit_mode
+          else np.isin(cand, t).sum(axis=0)
+      )
+      ok[same > max_shared] = False
+
+    for _, t in chosen:
+      block(t)
+    taken = 0
+    while taken < how_many and ok.any():
+      i = int(np.argmax(ok))
+      t = [int(v) for v in cand[:, i]]
+      chosen.append((float(score[pool[i]]), t))
+      used[np.arange(k), t] += 1
+      taken += 1
+      block(t)
+      for pos in range(k):
+        ok[(used[pos] >= cap)[cand[pos]]] = False
+    return taken
+
+  def take(mask: np.ndarray, how_many: int) -> None:
+    # Strict limits first; relax only if there are not enough tickets.
+    for max_shared, cap in (
+        (k - 2, use_cap),
+        (k - 2, use_cap + 1),
+        (k - 1, tickets),
+    ):
+      while how_many > 0:
+        taken = take_from(shortlist(mask, cap), how_many, max_shared, cap)
+        if not taken:
+          break
+        how_many -= taken
+
+  for slot, how_many in enumerate(_pair_plan(cues, tickets)):
+    if how_many:
+      one_pair_here = (pairs_in == 1) & (pair_slot == slot)
+      take(one_pair_here & in_band & allowed, how_many)
+  take((pairs_in == 0) & in_band & allowed, tickets - len(chosen))
+  if len(chosen) < tickets:  # very narrow bands: fill up from all tickets
+    take(allowed, tickets - len(chosen))
+  chosen.sort(key=lambda c: -c[0])
+  return [[v + cues["lo"] for v in t] for _, t in chosen]
+
+
+# ------------------------------------------------------------------ bonus
+
+
+def _hot_labels(seen: List[str], labels: List[str], w: np.ndarray) -> List[str]:
+  """Labels ranked by recency-weighted hits, hottest first."""
+  score = {lab: 0.0 for lab in labels}
+  for lab, wi in zip(seen, w):
+    if lab in score:
+      score[lab] += wi
+  return sorted(labels, key=lambda lab: -score[lab])
+
+
+def _split_kapruka(bonus: str) -> Tuple[str, Optional[int]]:
+  m = re.fullmatch(r"([A-Z])-(\d{1,2})", str(bonus))
+  return (m.group(1), int(m.group(2))) if m else (str(bonus), None)
+
+
+def super_number_draws(draws: List[Dict], super_max: int = 40) -> List[Dict]:
+  """Kapruka super numbers as a one-number game of their own."""
+  out = []
+  for d in draws:
+    sup = _split_kapruka(d["bonus"])[1]
+    if sup is not None and 1 <= sup <= super_max:
+      out.append({"date": d["date"], "draw_no": d["draw_no"], "nums": [sup]})
+  return out
+
+
+def pick_bonuses(
+    draws: List[Dict], bonus_type: str, tickets: int, super_max: int = 40
+) -> List[str]:
+  """Rotate the hottest letters / zodiacs / super numbers over the tickets."""
+  if bonus_type == "none":
+    return [""] * tickets
+  w = _recency_weights(draws, HOT_HALF_LIFE)
+  labels = ZODIACS if bonus_type == "zodiac" else LETTERS
+  seen = [_split_kapruka(str(d["bonus"]).upper())[0] for d in draws]
+  top = _hot_labels(seen, labels, w)[:BONUS_POOL]
+  if bonus_type != "kapruka":
+    return [top[i % len(top)] for i in range(tickets)]
+  # Super numbers: a different one per ticket, never the latest one.
+  cues = measure_cues(super_number_draws(draws, super_max), 1, super_max, False)
+  score = (cues["hot"] + cues["order"] + cues["zone"])[0]
+  if cues["last"] is not None:
+    score[cues["last"]] = -np.inf
+  supers = [int(v) + 1 for v in np.argsort(-score, kind="stable")]
+  supers = supers[: min(max(tickets, 1), super_max - 1)]
+  return [
+      f"{top[(i + i // BONUS_POOL) % len(top)]}-{supers[i % len(supers)]:02d}"
+      for i in range(tickets)
   ]
 
-  return {
-      "balls": digits,
-      "obs_freq": pooled,
-      "ball_probs": pos_probs,  # shape (pick_count, 10)
-      "chi2": float(chi2_stat),
-      "p_val": float(p_val),
-      "ar1_sum": float(ar1_sum),
-      "top_balls": top_digits,
-      "n_draws": len(l45_draws),
-      "digit_mode": True,
-  }
+
+# ----------------------------------------------------------------- report
 
 
-def _sample_bonus(
-    l45_draws: List[Dict],
-    bonus_type: str,
-    rng: np.random.Generator,
-    kapruka_super_max: int = 40,
-    half_life_days: Optional[float] = 15.0,
-) -> str:
-  if bonus_type == "none":
-    return ""
-  weights = _recency_weights(l45_draws, half_life_days)
-  if bonus_type == "zodiac":
-    counts = np.ones(len(ZODIACS), dtype=float)
-    for d, w in zip(l45_draws, weights):
-      b = str(d.get("bonus", "")).upper()
-      if b in ZODIACS:
-        counts[ZODIACS.index(b)] += 2.0 * w
-    return str(rng.choice(ZODIACS, p=counts / counts.sum()))
-
-  if bonus_type == "letter":
-    counts = np.ones(len(LETTERS), dtype=float)
-    for d, w in zip(l45_draws, weights):
-      b = str(d.get("bonus", "")).upper()
-      if b in LETTERS:
-        counts[LETTERS.index(b)] += 2.0 * w
-    return str(rng.choice(LETTERS, p=counts / counts.sum()))
-
-  if bonus_type == "kapruka":
-    sup_max = max(1, min(int(kapruka_super_max), 40))
-    l_counts = np.ones(len(LETTERS), dtype=float)
-    s_counts = np.ones(sup_max, dtype=float)
-    for d, w in zip(l45_draws, weights):
-      b = str(d.get("bonus", "")).upper()
-      m = re.match(r"^([A-Z])[-–](\d{1,2})$", b)
-      if m:
-        ch = m.group(1)
-        val = int(m.group(2))
-        if ch in LETTERS:
-          l_counts[LETTERS.index(ch)] += 2.0 * w
-        if 1 <= val <= sup_max:
-          s_counts[val - 1] += 2.0 * w
-    let_pick = str(rng.choice(LETTERS, p=l_counts / l_counts.sum()))
-    sup_pick = int(
-        rng.choice(np.arange(1, sup_max + 1), p=s_counts / s_counts.sum())
-    )
-    return f"{let_pick}-{sup_pick:02d}"
-
-  return ""
-
-
-def generate_l45_combinations(
-    l45_draws: List[Dict],
-    pick_count: int,
-    max_ball: int,
-    bonus_type: str,
-    tickets: int = 10,
-    alpha_prior: float = 1.25,
-    ts_blend: float = 0.35,
-    hot_power: float = 2.0,
-    kapruka_super_max: int = 40,
-    seed: int = 42,
-    digit_mode: bool = False,
-    half_life_days: Optional[float] = 15.0,
-    probs_override: Optional[np.ndarray] = None,
-) -> Tuple[List[Dict], Dict]:
-  model = fit_l45_model(
-      l45_draws=l45_draws,
-      pick_count=pick_count,
-      max_ball=max_ball,
-      alpha_prior=alpha_prior,
-      ts_blend=ts_blend,
-      hot_power=hot_power,
-      digit_mode=digit_mode,
-      half_life_days=half_life_days,
+def _hot_zone(draws: List[Dict], pos: int, cues: Dict) -> Tuple[int, int]:
+  """The narrow range, inside the usual band, that is most active lately."""
+  width = max(2, round(2 * ZONE_WIDTH * cues["n_vals"]) + 1)
+  w = _recency_weights(draws, ZONE_HALF_LIFE)
+  c = np.bincount(
+      [d["nums"][pos] - cues["lo"] for d in draws],
+      weights=w,
+      minlength=cues["n_vals"],
   )
-  if probs_override is not None:
-    # Probabilities supplied by an outside learner (see dlb_learn.py).
-    model["ball_probs"] = np.asarray(probs_override, dtype=float)
-  rng = np.random.default_rng(seed)
-  balls = model["balls"]
-  probs = model["ball_probs"]
-  target_sum = model["ar1_sum"]
+  ones = np.ones(width)
+  excess = np.convolve(c - len(draws) * cues["base"][pos], ones, "valid")
+  first, last = cues["band"][pos]
+  last = max(first, min(last - width + 1, len(excess) - 1))
+  first = min(first, last)
+  start = first + int(np.argmax(excess[first : last + 1])) + cues["lo"]
+  return start, start + width - 1
 
-  def _draw_candidate() -> List[int]:
-    if digit_mode:
-      # Positional digits, repeats allowed, order kept.
-      return [int(rng.choice(balls, p=probs[pos])) for pos in range(pick_count)]
-    return sorted(
-        int(x)
-        for x in rng.choice(balls, size=pick_count, replace=False, p=probs)
+
+def trend_report(draws: List[Dict], cues: Dict, bonus_type: str) -> List[str]:
+  """Plain-language summary of the four cues for one lottery."""
+  if not draws:
+    return []
+  pad = (lambda v: str(v)) if cues["digit_mode"] else (lambda v: f"{v:02d}")
+
+  def hot_text(values: List[int]) -> str:
+    top = sorted(Counter(values).items(), key=lambda t: (-t[1], t[0]))[:3]
+    top = [(v, c) for v, c in top if c > 1]
+    return " ".join(f"{pad(v)}(x{c})" for v, c in top) or "none repeated"
+
+  lines = []
+  for pos in range(cues["pick_count"]):
+    vals = [d["nums"][pos] for d in draws]
+    lo_v, hi_v = (v + cues["lo"] for v in cues["band"][pos])
+    usual = (
+        "" if cues["digit_mode"] else f"usual {pad(lo_v)}-{pad(hi_v)} | "
     )
-
-  seen_full_combos = set()
-  seen_num_sets = set()
-  combos: List[Dict] = []
-  attempts = 0
-  max_attempts = tickets * 500
-
-  while len(combos) < tickets and attempts < max_attempts:
-    attempts += 1
-    best_candidate = None
-    best_diff = float("inf")
-    for _ in range(12):
-      picked = _draw_candidate()
-      diff = abs(sum(picked) - target_sum)
-      if diff < best_diff:
-        best_diff = diff
-        best_candidate = picked
-
-    if best_candidate is None:
-      continue
-
-    num_key = tuple(best_candidate)
-    if num_key in seen_num_sets:
-      continue
-
-    bonus = _sample_bonus(
-        l45_draws=l45_draws,
-        bonus_type=bonus_type,
-        rng=rng,
-        kapruka_super_max=kapruka_super_max,
-        half_life_days=half_life_days,
+    a, b = _hot_zone(draws, pos, cues)
+    lines.append(
+        f"  No.{pos + 1}: {usual}hovering"
+        f" {pad(a)}-{pad(b)} | hot {hot_text(vals)} | last {pad(vals[-1])}"
     )
-    full_key = (bonus, num_key)
-    if full_key in seen_full_combos:
-      continue
+  if bonus_type == "kapruka":
+    sup = [d["nums"][0] for d in super_number_draws(draws)]
+    if sup:
+      lines.append(f"  Super: hot {hot_text(sup)} | last {pad(sup[-1])}")
+  slots = ", ".join(
+      f"No.{i + 1}-{i + 2}: {c}" for i, c in enumerate(cues["seq_count"])
+  )
+  lines.append(
+      f"  Back-to-back pairs in {cues['pair_rate']:.0%} of draws ({slots})"
+  )
+  return lines
 
-    seen_full_combos.add(full_key)
-    seen_num_sets.add(num_key)
-    fmt = (
-        " ".join(str(n) for n in best_candidate)
-        if digit_mode
-        else " ".join(f"{n:02d}" for n in best_candidate)
-    )
+
+def build_tickets(
+    draws: List[Dict],
+    game: str,
+    strengths: Dict[str, float],
+    tickets: int = 10,
+    super_max: int = 40,
+) -> Tuple[List[Dict], Dict]:
+  _, _, pick_count, max_ball, bonus_type = GAMES[game]
+  digit_mode = game in DIGIT_GAMES
+  cues = measure_cues(draws, pick_count, max_ball, digit_mode)
+  bonuses = pick_bonuses(draws, bonus_type, tickets, super_max)
+  combos = []
+  for i, nums in enumerate(pick_tickets(cues, strengths, tickets)):
     combos.append({
-        "ticket": len(combos) + 1,
-        "bonus": bonus,
-        "nums": best_candidate,
-        "formatted": fmt,
-        "sum": int(sum(best_candidate)),
+        "ticket": i + 1,
+        "bonus": bonuses[i],
+        "nums": nums,
+        "formatted": " ".join(
+            str(n) if digit_mode else f"{n:02d}" for n in nums
+        ),
+        "sum": int(sum(nums)),
     })
-
-  return combos, model
+  return combos, cues
 
 
 def ticket_line(bonus_type: str, combo: Dict) -> str:
@@ -1250,24 +1368,18 @@ def run_all_8(
     tickets: int = 10,
     pages: int = 12,
     days: int = 45,
-    alpha_prior: float = 1.25,
-    ts_blend: float = 0.35,
-    hot_power: float = 2.0,
+    strengths: Optional[Dict[str, float]] = None,
     kapruka_super_max: int = 40,
     reset_cache: bool = True,
     data_dir: str = "dlb_data",
     debug: bool = False,
-    half_life_days: Optional[float] = 15.0,
 ) -> pd.DataFrame:
+  """Fixed cue strengths (all 1.0 unless given), no learning."""
   _MAIN_PAGE_CACHE.clear()  # always use a fresh copy of the main results page
+  strengths = {**{c: 1.0 for c in CUES}, **(strengths or {})}
   all_records = []
-
-  for idx, (
-      gkey,
-      (gname, _, pick_count, max_ball, bonus_type),
-  ) in enumerate(GAMES.items(), start=1):
-    digit_mode = gkey in DIGIT_GAMES
-    l45_draws, _ = load_l45_window(
+  for gkey, (gname, _, _, _, bonus_type) in GAMES.items():
+    draws, _ = load_l45_window(
         data_dir=data_dir,
         game_key=gkey,
         days=days,
@@ -1276,60 +1388,38 @@ def run_all_8(
         reset_cache=reset_cache,
         debug=debug,
     )
-
-    combos, model = generate_l45_combinations(
-        l45_draws=l45_draws,
-        pick_count=pick_count,
-        max_ball=max_ball,
-        bonus_type=bonus_type,
-        tickets=tickets,
-        alpha_prior=alpha_prior,
-        ts_blend=ts_blend,
-        hot_power=hot_power,
-        kapruka_super_max=kapruka_super_max,
-        seed=_window_seed(l45_draws, idx),
-        digit_mode=digit_mode,
-        half_life_days=half_life_days,
+    if not draws:
+      print(f"\n=== {gname}: no draws fetched ===")
+      continue
+    combos, cues = build_tickets(
+        draws, gkey, strengths, tickets, kapruka_super_max
     )
-
-    top_str = " ".join(
-        str(n) if digit_mode else f"{n:02d}" for n in model["top_balls"]
-    )
-    print(
-        f"\n=== {gname} ({len(combos)} combos | L{days}d: {model['n_draws']}"
-        f" draws | Chi2={model['chi2']:.1f} p={model['p_val']:.3f} |"
-        f" AR1_sum={model['ar1_sum']:.1f} | Top(trend):{top_str}) ==="
-    )
+    print(f"\n=== {gname} | L{days}d: {len(draws)} draws ===")
+    print("\n".join(trend_report(draws, cues, bonus_type)))
     for c in combos:
       print(f"  #{c['ticket']:02d}: {ticket_line(bonus_type, c)}")
-
-    for c in combos:
       all_records.append({
           "game_key": gkey,
           "lottery": gname,
-          "l45d_draws": model["n_draws"],
-          "chi2": round(model["chi2"], 2),
-          "p_val": round(model["p_val"], 4),
-          "ar1_sum": round(model["ar1_sum"], 2),
+          "l45d_draws": len(draws),
           "ticket": c["ticket"],
           "bonus": c["bonus"],
           "numbers": c["formatted"],
           "sum": c["sum"],
       })
-
   return pd.DataFrame(all_records)
 
 
 # =====================================================================
-# PART 2 - daily learner
+# PART 3 - daily learner
 # =====================================================================
 
 
 DATA_DIR = "dlb_data"
-STATE_PATH = os.path.join(DATA_DIR, "learning_state.json")
-PRED_PATH = os.path.join(DATA_DIR, "predictions.csv")
-SCORE_PATH = os.path.join(DATA_DIR, "prediction_scores.csv")
-LEARN_LOG_PATH = os.path.join(DATA_DIR, "learning_log.csv")
+STATE_PATH = os.path.join(DATA_DIR, "learning_state_v2.json")
+PRED_PATH = os.path.join(DATA_DIR, "predictions_v2.csv")
+SCORE_PATH = os.path.join(DATA_DIR, "prediction_scores_v2.csv")
+LEARN_LOG_PATH = os.path.join(DATA_DIR, "learning_log_v2.csv")
 
 WINDOW_DAYS = 45  # each expert sees the 45 days before the draw it predicts
 FETCH_DAYS = 120  # how far back each run refreshes the history
@@ -1337,28 +1427,27 @@ FETCH_PAGES = 14
 MIN_WINDOW_DRAWS = 20  # skip learning on draws with too little history
 DECAY = 0.97  # forgetting factor per learned draw (~33-draw memory)
 
-HALF_LIVES: List[Optional[float]] = [None, 7.0, 15.0, 30.0]
-HOT_POWERS = [1.0, 2.0, 3.0]
-ALPHAS = [0.5, 1.25, 3.0]
-EXPERTS: List[Dict] = [
-    {"half_life_days": h, "hot_power": p, "alpha_prior": a}
-    for h in HALF_LIVES
-    for p in HOT_POWERS
-    for a in ALPHAS
-]
-# Pure random baseline (hot_power=0 makes every number equally likely).
-# If no trend setting beats chance, the learner can shift its weight here.
-EXPERTS.append({"half_life_days": None, "hot_power": 0.0, "alpha_prior": 1.25})
 
 
-def expert_key(e: Dict) -> str:
-  if e["hot_power"] == 0:
-    return "random baseline"
-  hl = "flat" if e["half_life_days"] is None else f"{e['half_life_days']:g}d"
-  return f"hl={hl} hp={e['hot_power']:g} a={e['alpha_prior']:g}"
+def _strengths(hot: float, seq: float, order: float, zone: float) -> Dict:
+  return {"hot": hot, "seq": seq, "order": order, "zone": zone}
 
 
-EXPERT_KEYS = [expert_key(e) for e in EXPERTS]
+# Candidate cue mixes. The learner weighs them by how well each one predicted
+# past draws; the tickets use the weighted average strengths.
+EXPERTS: Dict[str, Dict[str, float]] = {
+    "all cues, light": _strengths(0.5, 0.5, 0.5, 0.5),
+    "all cues": _strengths(1, 1, 1, 1),
+    "all cues, strong": _strengths(1.5, 1.5, 1.5, 1.5),
+    "hot numbers": _strengths(1, 0, 0, 0),
+    "sequences": _strengths(0, 1, 0, 0),
+    "order": _strengths(0, 0, 1, 0),
+    "hovering range": _strengths(0, 0, 0, 1),
+    "all but hot": _strengths(0, 1, 1, 1),
+    "all but sequences": _strengths(1, 0, 1, 1),
+    "all but order": _strengths(1, 1, 0, 1),
+    "all but range": _strengths(1, 1, 1, 0),
+}
 
 
 # ----------------------------------------------------------------- history
@@ -1424,40 +1513,31 @@ def window_before(hist: List[Dict], date_str: str, inclusive: bool) -> List[Dict
 # ----------------------------------------------------------------- scoring
 
 
-def expert_probs(window: List[Dict], game: str, e: Dict) -> np.ndarray:
+def window_cues(window: List[Dict], game: str) -> Dict:
   _, _, pick_count, max_ball, _ = GAMES[game]
-  model = fit_l45_model(
-      window,
-      pick_count,
-      max_ball,
-      alpha_prior=e["alpha_prior"],
-      hot_power=e["hot_power"],
-      digit_mode=game in DIGIT_GAMES,
-      half_life_days=e["half_life_days"],
-  )
-  return np.asarray(model["ball_probs"], dtype=float)
+  return measure_cues(window, pick_count, max_ball, game in DIGIT_GAMES)
 
 
-def log_score(probs: np.ndarray, nums: List[int], game: str) -> float:
-  """Log-probability given to the drawn numbers, relative to random.
+def learned_strengths(log_w: Dict[str, float]) -> Dict[str, float]:
+  """Average cue strengths, weighted by how well each mix has predicted.
 
-  Summed over the numbers in the draw; 0 means exactly as good as random.
+  Never below MIN_STRENGTH, so all four cues always shape the tickets.
   """
-  if game in DIGIT_GAMES:
-    return float(
-        sum(np.log(probs[pos][d] * 10.0) for pos, d in enumerate(nums))
-    )
-  n_balls = len(probs)
-  return float(sum(np.log(probs[n - 1] * n_balls) for n in nums))
-
-
-def mixture(log_w: Dict[str, float], probs_by_key: Dict[str, np.ndarray]):
-  keys = list(probs_by_key)
-  lw = np.array([log_w[k] for k in keys])
+  lw = np.array([log_w[k] for k in EXPERTS])
   w = np.exp(lw - lw.max())
   w /= w.sum()
-  mix = sum(wi * probs_by_key[k] for wi, k in zip(w, keys))
-  return mix, dict(zip(keys, w))
+  return {
+      c: max(
+          MIN_STRENGTH,
+          float(sum(wi * e[c] for wi, e in zip(w, EXPERTS.values()))),
+      )
+      for c in CUES
+  }
+
+
+def update_weights(log_w: Dict[str, float], cues: Dict, nums: List[int]) -> None:
+  for k, e in EXPERTS.items():
+    log_w[k] = DECAY * log_w[k] + skill_score(cues, e, nums)
 
 
 # ----------------------------------------------------------------- state
@@ -1481,8 +1561,11 @@ def load_state() -> Dict:
       state = {}
   for game in GAMES:
     g = state.setdefault(game, {})
+    if g and set(g.get("log_w", {})) != set(EXPERTS):
+      # Saved by a version with other cues: relearn from the saved history.
+      g.clear()
     g.setdefault("log_w", {})
-    for k in EXPERT_KEYS:
+    for k in EXPERTS:
       g["log_w"].setdefault(k, 0.0)
     g.setdefault("last_learned_draw", 0)
     g.setdefault("n_learned", 0)
@@ -1515,15 +1598,10 @@ def learn(game: str, hist: List[Dict], state: Dict) -> int:
     window = window_before(hist, draw["date"], inclusive=False)
     if len(window) < MIN_WINDOW_DRAWS:
       continue
-    probs_by_key = {
-        k: expert_probs(window, game, e) for k, e in zip(EXPERT_KEYS, EXPERTS)
-    }
-    mix, _ = mixture(g["log_w"], probs_by_key)
-    mix_s = log_score(mix, draw["nums"], game)  # scored BEFORE learning
-    for k, probs in probs_by_key.items():
-      g["log_w"][k] = DECAY * g["log_w"][k] + log_score(
-          probs, draw["nums"], game
-      )
+    cues = window_cues(window, game)
+    # Scored BEFORE learning from it, so this is a fair test.
+    mix_s = skill_score(cues, learned_strengths(g["log_w"]), draw["nums"])
+    update_weights(g["log_w"], cues, draw["nums"])
     learned_set.add(draw["draw_no"])
     g["last_learned_draw"] = max(g["last_learned_draw"], draw["draw_no"])
     g["n_learned"] += 1
@@ -1585,11 +1663,9 @@ def grade_predictions(hists: Dict[str, List[Dict]]) -> None:
     if drawn is None:
       continue  # draw not out yet
     ticket = [int(x) for x in str(p["nums"]).split()]
-    bonus_hit = (
-        str(p["bonus"]).split("-")[0] == str(drawn["bonus"]).split("-")[0]
-        if isinstance(p["bonus"], str) and p["bonus"] not in ("", "nan")
-        else False
-    )
+    has_bonus = isinstance(p["bonus"], str) and p["bonus"] not in ("", "nan")
+    letter, sup = _split_kapruka(p["bonus"] if has_bonus else "")
+    drawn_letter, drawn_sup = _split_kapruka(drawn["bonus"])
     rows.append({
         "game": p["game"],
         "target_draw": key[1],
@@ -1599,7 +1675,8 @@ def grade_predictions(hists: Dict[str, List[Dict]]) -> None:
         "drawn_nums": " ".join(str(n) for n in drawn["nums"]),
         "matches": _ticket_matches(p["game"], ticket, drawn["nums"]),
         "random_expected": round(_random_expected(p["game"]), 3),
-        "bonus_hit": bonus_hit,
+        "bonus_hit": has_bonus and letter == drawn_letter,
+        "super_hit": sup is not None and sup == drawn_sup,
     })
   if rows:
     pd.DataFrame(rows).to_csv(
@@ -1655,10 +1732,7 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
   grade_predictions(hists)
 
   out_rows = []
-  for idx, (game, (gname, _, pick_count, max_ball, bonus_type)) in enumerate(
-      GAMES.items(), start=1
-  ):
-    digit_mode = game in DIGIT_GAMES
+  for game, (gname, _, _, _, bonus_type) in GAMES.items():
     hist = hists[game]
     newly = learn(game, hist, state)
     g = state[game]
@@ -1668,26 +1742,8 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
       continue
     latest = hist[-1]
     window = window_before(hist, latest["date"], inclusive=True)
-    probs_by_key = {
-        k: expert_probs(window, game, e) for k, e in zip(EXPERT_KEYS, EXPERTS)
-    }
-    mix, weights = mixture(g["log_w"], probs_by_key)
-    best_key = max(weights, key=weights.get)
-    best = EXPERTS[EXPERT_KEYS.index(best_key)]
-
-    combos, model = generate_l45_combinations(
-        l45_draws=window,
-        pick_count=pick_count,
-        max_ball=max_ball,
-        bonus_type=bonus_type,
-        tickets=tickets,
-        alpha_prior=best["alpha_prior"],
-        hot_power=best["hot_power"],
-        half_life_days=best["half_life_days"],
-        seed=_window_seed(window, idx),
-        digit_mode=digit_mode,
-        probs_override=mix,
-    )
+    strengths = learned_strengths(g["log_w"])
+    combos, cues = build_tickets(window, game, strengths, tickets)
     target = latest["draw_no"] + 1
     log_predictions(game, target, combos)
 
@@ -1703,9 +1759,11 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
         f" random: {skill:+.4f} per number (0 = random)"
     )
     print(
-        f"  top setting: {best_key} (weight {weights[best_key]:.0%}) |"
-        f" {ledger_summary(game)}"
+        "  cue strength: "
+        + ", ".join(f"{c} {v:.2f}" for c, v in strengths.items())
+        + f" | {ledger_summary(game)}"
     )
+    print("\n".join(trend_report(window, cues, bonus_type)))
     for c in combos:
       print(f"  #{c['ticket']:02d}: {ticket_line(bonus_type, c)}")
       out_rows.append({
@@ -1721,26 +1779,79 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
   return pd.DataFrame(out_rows)
 
 
+# ------------------------------------------------------------- backtest
+
+
+def _backtest_game(args: Tuple[str, List[Dict], int, int]) -> Dict:
+  """Replay past draws: predict each one using only earlier results."""
+  game, hist, n_test, tickets = args
+  log_w = {k: 0.0 for k in EXPERTS}
+  skills, hits, best = [], [], 0
+  cue_skill = {k: 0.0 for k in EXPERTS}
+  usable = [
+      (d, w)
+      for d in hist
+      for w in [window_before(hist, d["date"], inclusive=False)]
+      if len(w) >= MIN_WINDOW_DRAWS
+  ]
+  first_test = max(0, len(usable) - n_test)
+  for i, (draw, window) in enumerate(usable):
+    cues = window_cues(window, game)
+    if i >= first_test:
+      strengths = learned_strengths(log_w)
+      skills.append(skill_score(cues, strengths, draw["nums"]))
+      for k, e in EXPERTS.items():
+        cue_skill[k] += skill_score(cues, e, draw["nums"])
+      m = [
+          _ticket_matches(game, t, draw["nums"])
+          for t in pick_tickets(cues, strengths, tickets)
+      ]
+      hits.append(float(np.mean(m)))
+      best = max(best, max(m))
+    update_weights(log_w, cues, draw["nums"])
+  n = len(hits)
+  chance = _random_expected(game)
+  se = float(np.std(hits, ddof=1) / np.sqrt(n)) if n > 1 else 0.0
+  return {
+      "lottery": GAMES[game][0],
+      "draws": n,
+      "avg_matches": round(float(np.mean(hits)), 3) if n else None,
+      "random": round(chance, 3),
+      "z": round((float(np.mean(hits)) - chance) / se, 2) if se else None,
+      "best_ticket": best,
+      "skill_per_draw": round(float(np.mean(skills)), 4) if n else None,
+      "best_mix": max(cue_skill, key=cue_skill.get),
+  }
+
+
+def run_backtest(n_test: int = 150, tickets: int = 10) -> pd.DataFrame:
+  """Test the method on the last n_test draws of each game.
+
+  z is the difference from random in standard errors: between -2 and +2 means
+  no real difference. Does not touch the learner's files.
+  """
+  _MAIN_PAGE_CACHE.clear()
+  days = n_test + 2 * WINDOW_DAYS + 30
+  jobs = [
+      (g, fetch_l45_draws_for_game(g, days=days, pages=days // 5), n_test,
+       tickets)
+      for g in GAMES
+  ]
+  with ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+    df = pd.DataFrame(pool.map(_backtest_game, jobs))
+  print(df.to_string(index=False))
+  return df
+
+
 # =====================================================================
 # Entry point
 # =====================================================================
 
 if __name__ == "__main__":
-  if "--fixed" in sys.argv:
-    # Fixed trend settings, no learning (the original dlb_l45.py behaviour).
-    run_all_8(
-        tickets=10,
-        pages=12,
-        days=45,
-        alpha_prior=1.25,
-        ts_blend=0.35,
-        hot_power=2.0,
-        kapruka_super_max=40,
-        reset_cache=True,
-        data_dir=DATA_DIR,
-        debug=False,
-        half_life_days=15.0,  # recent-trend weight inside L45; None = flat
-    )
+  if "--backtest" in sys.argv:
+    run_backtest()
+  elif "--fixed" in sys.argv:
+    run_all_8(tickets=10, data_dir=DATA_DIR)
   else:
     # Daily learner (recommended). Run once a day after the draws are out.
     run_daily(tickets=10)

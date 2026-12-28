@@ -1,6 +1,6 @@
 # Sri Lanka DLB Lottery Predictor
 
-An open-source **DLB lottery number predictor** for Sri Lanka, written in Python. It studies recent draws with 36 trend models, learns from every new result, and suggests 10 sets of numbers per game for the next draw.
+An open-source **DLB lottery number predictor** for Sri Lanka, written in Python. It studies the last 45 days of draws using four trend cues, learns from every new result, and suggests 10 sets of numbers per game for the next draw.
 
 > **Please note:** This tool does not guarantee wins. Lottery draws are random, and past trends have not been shown to improve the odds. This is an unofficial project, not affiliated with the Development Lotteries Board (DLB).
 
@@ -17,13 +17,25 @@ An open-source **DLB lottery number predictor** for Sri Lanka, written in Python
 
 ## How the lottery predictor works
 
-1. **Samples recent draws.** Uses a rolling 45-day window, with several ways of giving newer draws more weight.
-2. **Finds number trends.** Combines hot number scoring, Bayesian smoothing and a forecast of the next draw's total.
-3. **Combines 36 models.** Models that score better gain more influence. A random baseline is included for comparison.
-4. **Suggests numbers.** Produces 10 different suggestions per game.
-5. **Learns daily.** Grades its earlier suggestions and updates itself after each new draw.
+It uses a rolling 45-day window and looks at each position (1st number, 2nd number and so on) separately. Four cues are measured:
 
-For full details, see the [product requirements document](PRD.md).
+| Cue | What it looks at |
+|---|---|
+| **Hot numbers** | Numbers that came up repeatedly at the same position, including Kapruka's super number |
+| **Back-to-back pairs** | How often neighbours such as 24, 25 appear, and in which positions |
+| **Order** | The usual low-to-high range of each position |
+| **Hovering range** | The narrow range a position has been in lately, and how often numbers repeat from one draw to the next |
+
+Then it:
+
+1. **Scores every possible combination** and keeps the 10 strongest that are not near-copies. Nothing is picked at random, so the same results always give the same suggestions.
+2. **Avoids repeats.** Each number is used once per position across the 10 suggestions (twice in the digit games), and numbers from the latest draw are left out.
+3. **Follows the pair trend.** The share of suggestions with a back-to-back pair matches the share of recent draws that had one.
+4. **Learns daily.** It grades its earlier suggestions and adjusts how much each cue counts for each lottery.
+
+Supiri Dhana Sampatha and Jaya Sampatha are digit games, so the low-to-high order limit does not apply to them.
+
+The [product requirements document](PRD%20%281%29.md) describes the earlier 36-model version.
 
 ## Installation
 
@@ -32,14 +44,15 @@ You need Python 3 installed.
 ```bash
 git clone https://github.com/segarnisanth-droid/Sri-Lanka-DLB-Lottery-Predictor.git
 cd Sri-Lanka-DLB-Lottery-Predictor
-pip install numpy pandas requests scipy
+pip install numpy pandas requests
 ```
 
 ## Usage
 
 ```bash
-python3 dlb_lottery.py            # adaptive predictor (recommended)
-python3 dlb_lottery.py --fixed    # one fixed trend model, no learning
+python3 Lottery.py               # adaptive predictor (recommended)
+python3 Lottery.py --fixed       # all cues at equal strength, no learning
+python3 Lottery.py --backtest    # test the method on past draws
 ```
 
 On Windows, use `python` instead of `python3` if needed. Run it once a day after the draws are published, and keep the `dlb_data/` folder, because it stores what the predictor has learned.
@@ -48,11 +61,11 @@ On Windows, use `python` instead of `python3` if needed. Run it once a day after
 
 ### Can this predict winning DLB lottery numbers?
 
-No tool can reliably predict a random draw. This one suggests numbers based on recent trends and shows how its suggestions compare with random picks.
+No tool can reliably predict a random draw. This one suggests numbers based on recent trends and shows how its suggestions compare with random picks. In a test on the last 150 draws of each game (December 2026), its suggestions matched about as many numbers as random ones.
 
 ### What does the skill score mean?
 
-A score of 0 means the predictor did no better than random. Above 0 is better and below 0 is worse. A long-run score around or slightly below 0 is expected.
+A score of 0 means the predictor did no better than random. Above 0 is better and below 0 is worse. A long-run score slightly below 0 is expected, because the cues stay switched on even when they do not predict.
 
 ### Is this an official DLB app?
 
