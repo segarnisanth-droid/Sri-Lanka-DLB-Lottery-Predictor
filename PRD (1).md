@@ -58,7 +58,16 @@ A trend with little evidence is pulled back towards "no trend", so one or two lu
 - 11 mixes of the four cues, such as "all cues" or "hot numbers only", each predict every draw using only the draws before it.
 - Each mix is scored on how much probability it gave to the numbers that came out. Older scores gradually fade.
 - The better a mix scores, the more it shapes the cue strengths for that lottery.
-- Every cue keeps a minimum strength of 0.5. Learning can raise or lower a cue but never switch it off.
+- Every cue keeps a minimum strength of 0.5 before the fine-tuning below. Learning can raise or lower a cue but never switch it off.
+
+**Fine-tuning from its own recommendations.** On every run, each new result is compared with the 10 suggestions made for that draw:
+
+1. The numbers that were right are compared with all the numbers suggested.
+2. If the right numbers scored higher than usual on a cue, that cue gains strength. If they scored lower, it loses strength.
+3. The change is limited to between half and double, starts small, and older results gradually fade, so one lucky draw cannot take over.
+4. Letters, star signs and super numbers are fine-tuned too: several ways of ranking them are compared with the actual results, and the best one so far is used.
+
+If a day was skipped, or on the first run, the suggestions that would have been made are replayed using only the results known at the time (up to the last 30 draws). Running again without a new result changes nothing.
 
 ### 5.3 Choosing the suggestions
 
@@ -118,6 +127,7 @@ Every run prints a hot list for each lottery, counted over the same 45 days:
 3. For each lottery it prints, in this order:
    - the hot lists, each in its own box;
    - the trends by position (usual range, hovering range, hot numbers and pairs);
+   - its last suggestions against the actual result, and how each cue was fine-tuned;
    - 10 suggestions for the next draw;
    - what it has learned, the strength of each cue, and performance against random picks.
 
@@ -141,6 +151,7 @@ Keep the `dlb_data/` folder between runs, because it holds what the predictor ha
 | Same results give the same suggestions | Makes the output explainable and repeatable |
 | Score each draw before learning from it | Keeps the performance figures fair |
 | Adjust cue strengths after every new draw | Keeps predictions current |
+| Fine-tune from its own suggestions against actual results | Lets each lottery's results shape its next suggestions |
 | Save and grade every adaptive suggestion | Gives users a real track record |
 | Show the hot lists on every run, with the normal count | Lets users see what is trending and how unusual it is |
 | Show results against random picks | Lets users judge the predictor honestly |
@@ -159,12 +170,12 @@ Average numbers matched per suggestion over the last 150 draws of each game (Dec
 | Lottery | Predictor | Random |
 |---|---|---|
 | Shanida Wasana | 0.195 | 0.200 |
-| Lagna Wasana | 0.253 | 0.258 |
-| Sasiri | 0.199 | 0.180 |
-| Ada Kotipathi | 0.210 | 0.211 |
-| Supiri Dhana Sampatha | 0.630 | 0.600 |
-| Super Ball | 0.177 | 0.200 |
-| Jaya Sampatha | 0.414 | 0.400 |
+| Lagna Wasana | 0.252 | 0.258 |
+| Sasiri | 0.198 | 0.180 |
+| Ada Kotipathi | 0.211 | 0.211 |
+| Supiri Dhana Sampatha | 0.635 | 0.600 |
+| Super Ball | 0.183 | 0.200 |
+| Jaya Sampatha | 0.421 | 0.400 |
 | Kapruka | 0.223 | 0.213 |
 
 Overall this is about the same as random. Some games came out slightly above and some below, as luck would produce.
@@ -172,6 +183,7 @@ Overall this is about the same as random. Some games came out slightly above and
 ## 9. Risks and limitations
 
 - **Randomness:** a trend in past draws may be chance and may not continue. Some items will always be above normal by luck, so a hot number is not more likely to come up next.
+- **Fine-tuning:** it adapts to past results, but in testing it did not make the suggestions better than random.
 - **Short-term luck:** a good run over a few draws does not prove the predictor works.
 - **Data source:** predictions depend on dlb.lk being available and keeping its current layout.
 - **Rule changes:** number ranges are set in the code and may need updating.

@@ -14,9 +14,11 @@ PART 2 - trend model: measures four cues per position over the last 45 days
 PART 3 - daily learner: each run
   1. merges new draws into dlb_data/<game>_history.csv,
   2. grades earlier tickets (dlb_data/prediction_scores_v2.csv),
-  3. replays each new draw to learn how strong each cue should be for that
-     lottery (dlb_data/learning_state_v2.json),
-  4. prints the trends and tickets, and logs the tickets
+  3. learns from each new draw how strong each cue should be for that lottery
+     (dlb_data/learning_state_v2.json),
+  4. compares its own recommendations with the actual result, finds which cues
+     the right numbers came from, and fine-tunes the next recommendation,
+  5. prints the trends and tickets, and logs the tickets
      (dlb_data/predictions_v2.csv).
 
 Keep the dlb_data folder between runs: it is the learner's memory. The _v2
@@ -916,7 +918,7 @@ ORDER_WIDTH = 0.10  # band width as a share of the number range
 ZONE_WIDTH = 0.04  # about +/-3 on a 1-75 game, i.e. a 30-36 style range
 PRIOR_DRAWS = 20.0  # evidence needed before a trend counts fully
 SOFTEN = 0.5  # stops one freak result from dominating
-MIN_STRENGTH = 0.5  # every cue always counts at least this much in tickets
+MIN_STRENGTH = 0.5  # least a cue counts, before fine-tuning (x0.5 to x2)
 BAND_PERCENTILES = (15, 85)  # ticket numbers stay in this L45 band per position
 WIDER_BANDS = ((5, 95), (0, 100))  # used only if the usual band runs out
 
@@ -1233,28 +1235,55 @@ def super_number_draws(draws: List[Dict], super_max: int = 40) -> List[Dict]:
   return out
 
 
-def pick_bonuses(
-    draws: List[Dict], bonus_type: str, tickets: int, super_max: int = 40
-) -> List[str]:
-  """The hottest letters / zodiacs / super numbers, a different one per ticket."""
-  if bonus_type == "none":
-    return [""] * tickets
-  w = _recency_weights(draws, HOT_HALF_LIFE)
+# Ways to rank the bonus. The learner picks the one whose recommendations have
+# matched the actual results best; the first is the default.
+LETTER_METHODS = {
+    "last 3 weeks": HOT_HALF_LIFE,  # half-life in days; None = all days equal
+    "last days": 7.0,
+    "whole window": None,
+}
+SUPER_METHODS = {
+    "all cues": ("hot", "order", "zone"),
+    "hot numbers": ("hot",),
+    "hovering range": ("zone",),
+}
+
+
+def rank_letters(draws: List[Dict], bonus_type: str, method: str) -> List[str]:
+  """Letters or star signs, most recommended first."""
+  w = _recency_weights(draws, LETTER_METHODS[method])
   labels = ZODIACS if bonus_type == "zodiac" else LETTERS
   seen = [_split_kapruka(str(d["bonus"]).upper())[0] for d in draws]
-  top = _hot_labels(seen, labels, w)[: max(tickets, 1)]
-  if bonus_type != "kapruka":
-    return [top[i % len(top)] for i in range(tickets)]
-  # Super numbers: never the latest one.
+  return _hot_labels(seen, labels, w)
+
+
+def rank_supers(draws: List[Dict], super_max: int, method: str) -> List[int]:
+  """Kapruka super numbers, most recommended first, without the latest one."""
   cues = measure_cues(super_number_draws(draws, super_max), 1, super_max, False)
-  score = (cues["hot"] + cues["order"] + cues["zone"])[0]
-  if cues["last"] is not None:
-    score[cues["last"]] = -np.inf
-  supers = [int(v) + 1 for v in np.argsort(-score, kind="stable")]
-  supers = supers[: min(max(tickets, 1), super_max - 1)]
+  score = sum(cues[c] for c in SUPER_METHODS[method])[0]
+  order = [int(v) for v in np.argsort(-score, kind="stable")]
+  latest = [] if cues["last"] is None else cues["last"]
+  return [v + 1 for v in order if v not in latest]
+
+
+def pick_bonuses(
+    draws: List[Dict],
+    bonus_type: str,
+    tickets: int,
+    super_max: int = 40,
+    letter_method: str = "last 3 weeks",
+    super_method: str = "all cues",
+) -> List[str]:
+  """The top letters / zodiacs / super numbers, a different one per ticket."""
+  if bonus_type == "none":
+    return [""] * tickets
+  top = rank_letters(draws, bonus_type, letter_method)
+  letters = [top[i % len(top)] for i in range(tickets)]
+  if bonus_type != "kapruka":
+    return letters
+  supers = rank_supers(draws, super_max, super_method)
   return [
-      f"{top[i % len(top)]}-{supers[i % len(supers)]:02d}"
-      for i in range(tickets)
+      f"{lab}-{supers[i % len(supers)]:02d}" for i, lab in enumerate(letters)
   ]
 
 
@@ -1393,8 +1422,9 @@ def print_game(
     cues: Dict,
     combos: List[Dict],
     notes: List[str],
+    review: Optional[List[str]] = None,
 ) -> None:
-  """Print one lottery: hot boxes, trends, tickets, then the small print."""
+  """Print one lottery: hot boxes, trends, last results, tickets, notes."""
   name, bonus_type = GAMES[game][0], GAMES[game][4]
   colour = _colour_on()
   target = draws[-1]["draw_no"] + 1
@@ -1405,6 +1435,9 @@ def print_game(
   print("\n".join(hot_boxes(draws, game, colour)))
   print("\n  " + _paint("TRENDS BY POSITION", "section", colour))
   print("\n".join(trend_report(draws, cues)))
+  if review:
+    print("\n  " + _paint("RECOMMENDATIONS VS RESULTS", "section", colour))
+    print("\n".join("  " + line for line in review))
   print("\n  " + _paint(f"TICKETS FOR DRAW #{target}", "section", colour))
   for c in combos:
     print(
@@ -1455,11 +1488,15 @@ def build_tickets(
     strengths: Dict[str, float],
     tickets: int = 10,
     super_max: int = 40,
+    letter_method: str = "last 3 weeks",
+    super_method: str = "all cues",
 ) -> Tuple[List[Dict], Dict]:
   _, _, pick_count, max_ball, bonus_type = GAMES[game]
   digit_mode = game in DIGIT_GAMES
   cues = measure_cues(draws, pick_count, max_ball, digit_mode)
-  bonuses = pick_bonuses(draws, bonus_type, tickets, super_max)
+  bonuses = pick_bonuses(
+      draws, bonus_type, tickets, super_max, letter_method, super_method
+  )
   combos = []
   for i, nums in enumerate(pick_tickets(cues, strengths, tickets)):
     combos.append({
@@ -1553,6 +1590,8 @@ WINDOW_DAYS = 45  # each expert sees the 45 days before the draw it predicts
 FETCH_DAYS = 120  # how far back each run refreshes the history
 FETCH_PAGES = 14
 MIN_WINDOW_DRAWS = 20  # skip learning on draws with too little history
+REPLAY_DRAWS = 30  # first run: past draws whose recommendations are replayed
+FEEDBACK_PRIOR = 20.0  # right numbers needed before feedback counts fully
 DECAY = 0.97  # forgetting factor per learned draw (~33-draw memory)
 
 
@@ -1650,6 +1689,7 @@ def learned_strengths(log_w: Dict[str, float]) -> Dict[str, float]:
   """Average cue strengths, weighted by how well each mix has predicted.
 
   Never below MIN_STRENGTH, so all four cues always shape the tickets.
+  tuned_strengths then adjusts this using the results of past tickets.
   """
   lw = np.array([log_w[k] for k in EXPERTS])
   w = np.exp(lw - lw.max())
@@ -1666,6 +1706,99 @@ def learned_strengths(log_w: Dict[str, float]) -> Dict[str, float]:
 def update_weights(log_w: Dict[str, float], cues: Dict, nums: List[int]) -> None:
   for k, e in EXPERTS.items():
     log_w[k] = DECAY * log_w[k] + skill_score(cues, e, nums)
+
+
+def _new_learner() -> Dict:
+  """Empty learning state for one lottery."""
+  return {
+      "log_w": {k: 0.0 for k in EXPERTS},
+      "last_learned_draw": 0,
+      "learned_draws": [],
+      "n_learned": 0,
+      "mix_score_sum": 0.0,
+      "mix_numbers": 0,
+      # Feedback from comparing recommendations with results:
+      "credit": {c: 0.0 for c in CUES},
+      "evidence": 0.0,
+      "letter_score": {m: 0.0 for m in LETTER_METHODS},
+      "super_score": {m: 0.0 for m in SUPER_METHODS},
+      "checks": [],
+  }
+
+
+def feedback_factors(g: Dict) -> Dict[str, float]:
+  """How far past recommendations push each cue: x0.5 to x2, 1 = no change."""
+  scale = 2.0 * np.sqrt(g["evidence"] + FEEDBACK_PRIOR)
+  return {
+      c: float(2.0 ** np.clip(g["credit"][c] / scale, -1.0, 1.0)) for c in CUES
+  }
+
+
+def tuned_strengths(g: Dict) -> Dict[str, float]:
+  """Cue strengths for the next tickets: learned from draws, then fine-tuned
+  by how the recommendations compared with the actual results."""
+  factor = feedback_factors(g)
+  return {c: v * factor[c] for c, v in learned_strengths(g["log_w"]).items()}
+
+
+def best_method(scores: Dict[str, float]) -> str:
+  return max(scores, key=scores.get)  # ties: the first one, the default
+
+
+def right_numbers(game: str, ticket: List[int], drawn: List[int]) -> List[bool]:
+  """Which numbers of a ticket were right."""
+  if game in DIGIT_GAMES:
+    return [a == b for a, b in zip(ticket, drawn)]
+  return [n in drawn for n in ticket]
+
+
+def learn_from_tickets(
+    g: Dict, game: str, cues: Dict, tickets: List[List[int]], drawn: List[int]
+) -> None:
+  """Credit the cues that the right numbers came from.
+
+  For each cue, the right numbers on the tickets are compared with all numbers
+  on the tickets. If the right ones scored higher than usual on a cue, that
+  cue gains strength; if lower, it loses strength. Older results fade.
+  """
+  t = np.array(tickets, dtype=int) - cues["lo"]
+  right = np.array([right_numbers(game, x, drawn) for x in tickets])
+  pos = np.arange(cues["pick_count"])
+  values = {c: cues[c][pos, t] for c in ("hot", "order", "zone")}
+  in_pair = np.zeros(t.shape)
+  for slot in pos[:-1]:
+    bonus = cues["seq"][slot] * (t[:, slot + 1] - t[:, slot] == 1)
+    in_pair[:, slot] += bonus
+    in_pair[:, slot + 1] += bonus
+  values["seq"] = in_pair
+  for c in CUES:
+    v = values[c]
+    spread = float(v.std())
+    gain = (
+        float(((v[right] - v.mean()) / spread).sum()) if spread > 1e-9 else 0.0
+    )
+    g["credit"][c] = DECAY * g["credit"][c] + gain
+  g["evidence"] = DECAY**2 * g["evidence"] + float(right.sum())
+
+
+def learn_from_bonus(
+    g: Dict, game: str, window: List[Dict], actual: str, tickets: int = 10
+) -> None:
+  """Score each bonus method: would its top picks have included the result?"""
+  bonus_type = GAMES[game][4]
+  if bonus_type == "none" or not actual:
+    return
+  letter, sup = _split_kapruka(str(actual).upper())
+  n_labels = len(ZODIACS if bonus_type == "zodiac" else LETTERS)
+  for m in LETTER_METHODS:
+    hit = letter in rank_letters(window, bonus_type, m)[:tickets]
+    g["letter_score"][m] = (
+        DECAY * g["letter_score"][m] + hit - tickets / n_labels
+    )
+  if sup is not None:
+    for m in SUPER_METHODS:
+      hit = sup in rank_supers(window, 40, m)[:tickets]
+      g["super_score"][m] = DECAY * g["super_score"][m] + hit - tickets / 40
 
 
 # ----------------------------------------------------------------- state
@@ -1688,17 +1821,14 @@ def load_state() -> Dict:
       )
       state = {}
   for game in GAMES:
-    g = state.setdefault(game, {})
-    if g and set(g.get("log_w", {})) != set(EXPERTS):
-      # Saved by a version with other cues: relearn from the saved history.
-      g.clear()
-    g.setdefault("log_w", {})
-    for k in EXPERTS:
-      g["log_w"].setdefault(k, 0.0)
-    g.setdefault("last_learned_draw", 0)
-    g.setdefault("n_learned", 0)
-    g.setdefault("mix_score_sum", 0.0)
-    g.setdefault("mix_numbers", 0)
+    new = _new_learner()
+    g = state.get(game, {})
+    same_parts = all(
+        set(g.get(part, {})) == set(new[part])
+        for part in ("log_w", "credit", "letter_score", "super_score")
+    )
+    # A state from an older version is relearned from the saved history.
+    state[game] = g if same_parts else new
   return state
 
 
@@ -1706,18 +1836,38 @@ def save_state(state: Dict) -> None:
   _atomic_write_text(STATE_PATH, json.dumps(state, indent=1))
 
 
-def learn(game: str, hist: List[Dict], state: Dict) -> int:
-  """Update expert weights from every draw not learned yet."""
+def _saved_tickets() -> Dict[Tuple[str, int], List[Dict]]:
+  """Tickets recommended on earlier runs, by game and target draw."""
+  saved: Dict[Tuple[str, int], List[Dict]] = {}
+  if os.path.exists(PRED_PATH):
+    df = pd.read_csv(PRED_PATH, dtype={"bonus": str, "nums": str})
+    for _, r in df.iterrows():
+      saved.setdefault((r["game"], int(r["target_draw"])), []).append({
+          "ticket": int(r["ticket"]),
+          "bonus": "" if pd.isna(r["bonus"]) else r["bonus"],
+          "nums": [int(x) for x in r["nums"].split()],
+      })
+  return saved
+
+
+def learn(
+    game: str,
+    hist: List[Dict],
+    state: Dict,
+    saved: Dict[Tuple[str, int], List[Dict]],
+) -> int:
+  """Learn from every draw not learned yet, oldest first.
+
+  Each draw teaches twice: how well the cues predicted it, and how the
+  tickets recommended for it compared with the actual result. If no tickets
+  were saved for a draw (first run, or a skipped day), the ones that would
+  have been recommended are replayed from the results known before it.
+  """
   g = state[game]
-  if "learned_draws" not in g:
-    # State saved by an older version kept only the highest learned draw.
-    # Treat every draw up to it that is in the history as learned.
-    g["learned_draws"] = sorted(
-        r["draw_no"] for r in hist if r["draw_no"] <= g["last_learned_draw"]
-    )
   # A set, not a high-water mark: a draw that arrives late (after a newer one
   # was learned, for example after a network error) is still learned.
   learned_set = set(g["learned_draws"])
+  replay_from = {r["draw_no"] for r in hist[-REPLAY_DRAWS:]}
   log_rows = []
   learned = 0
   for draw in hist:
@@ -1727,9 +1877,30 @@ def learn(game: str, hist: List[Dict], state: Dict) -> int:
     if len(window) < MIN_WINDOW_DRAWS:
       continue
     cues = window_cues(window, game)
+    strengths = tuned_strengths(g)
     # Scored BEFORE learning from it, so this is a fair test.
-    mix_s = skill_score(cues, learned_strengths(g["log_w"]), draw["nums"])
+    mix_s = skill_score(cues, strengths, draw["nums"])
+
+    tickets = saved.get((game, draw["draw_no"]))
+    was_saved = tickets is not None
+    if not was_saved and draw["draw_no"] in replay_from:
+      tickets, _ = build_tickets(
+          window,
+          game,
+          strengths,
+          letter_method=best_method(g["letter_score"]),
+          super_method=best_method(g["super_score"]),
+      )
+    if tickets:
+      learn_from_tickets(
+          g, game, cues, [t["nums"] for t in tickets], draw["nums"]
+      )
+      g["checks"].append(_check(game, draw, tickets, was_saved))
+      g["checks"] = sorted(g["checks"], key=lambda c: c["draw_no"])
+      g["checks"] = g["checks"][-REPLAY_DRAWS:]
+    learn_from_bonus(g, game, window, draw["bonus"])
     update_weights(g["log_w"], cues, draw["nums"])
+
     learned_set.add(draw["draw_no"])
     g["last_learned_draw"] = max(g["last_learned_draw"], draw["draw_no"])
     g["n_learned"] += 1
@@ -1756,13 +1927,91 @@ def learn(game: str, hist: List[Dict], state: Dict) -> int:
   return learned
 
 
+def _check(game: str, draw: Dict, tickets: List[Dict], was_saved: bool) -> Dict:
+  """Compare one set of recommended tickets with the actual result."""
+  letter, sup = _split_kapruka(draw["bonus"])
+  rows = []
+  for t in tickets:
+    flags = right_numbers(game, t["nums"], draw["nums"])
+    t_letter, t_sup = _split_kapruka(t["bonus"])
+    rows.append({
+        "ticket": t["ticket"],
+        "nums": t["nums"],
+        "right": flags,
+        "letter": t_letter if t_letter and t_letter == letter else "",
+        "super": t_sup if t_sup is not None and t_sup == sup else None,
+    })
+  return {
+      "draw_no": draw["draw_no"],
+      "date": draw["date"],
+      "drawn": draw["nums"],
+      "bonus": draw["bonus"],
+      "saved": was_saved,
+      "average": float(np.mean([sum(r["right"]) for r in rows])),
+      "rows": rows,
+  }
+
+
+def review_lines(game: str, g: Dict) -> List[str]:
+  """Plain-language comparison of recommendations with actual results."""
+  if not g["checks"]:
+    return []
+  last = g["checks"][-1]
+  digit_mode = game in DIGIT_GAMES
+  pad = (lambda v: str(v)) if digit_mode else (lambda v: f"{v:02d}")
+  result = " ".join(pad(n) for n in last["drawn"])
+  lines = [
+      f"Draw #{last['draw_no']} ({last['date']}) result:"
+      f" {str(last['bonus']) + '  ' if last['bonus'] else ''}{result}"
+  ]
+  if not last["saved"]:
+    lines.append("(no saved tickets for this draw: replayed instead)")
+  hits = [
+      r for r in last["rows"] if any(r["right"]) or r["letter"] or r["super"]
+  ]
+  hits.sort(key=lambda r: -sum(r["right"]))
+  for r in hits:
+    marked = " ".join(
+        f"[{pad(n)}]" if ok else f" {pad(n)} "
+        for n, ok in zip(r["nums"], r["right"])
+    )
+    extra = f" + {r['letter']}" if r["letter"] else ""
+    extra += f" + super {r['super']:02d}" if r["super"] else ""
+    lines.append(f"  #{r['ticket']:02d} {marked}  {sum(r['right'])} right{extra}")
+  if not hits:
+    lines.append("  no ticket had a right number")
+  chance = _random_expected(game)
+  average = np.mean([c["average"] for c in g["checks"]])
+  n_saved = sum(c["saved"] for c in g["checks"])
+  lines.append(
+      f"Per ticket: {last['average']:.2f} right | last {len(g['checks'])}"
+      f" draws: {average:.2f} | random: {chance:.2f}"
+  )
+  lines.append(
+      f"  ({n_saved} with saved tickets, {len(g['checks']) - n_saved} replayed)"
+  )
+  names = {"hot": "hot", "seq": "pairs", "order": "order", "zone": "range"}
+  lines.append(
+      "Fine-tuned: "
+      + ", ".join(
+          f"{names[c]} {f - 1:+.0%}" for c, f in feedback_factors(g).items()
+      )
+  )
+  bonus_type = GAMES[game][4]
+  if bonus_type != "none":
+    kind = "Star signs" if bonus_type == "zodiac" else "Letters"
+    text = f"{kind} ranked by: {best_method(g['letter_score'])}"
+    if bonus_type == "kapruka":
+      text += f" | supers by: {best_method(g['super_score'])}"
+    lines.append(text)
+  return lines
+
+
 # ------------------------------------------------------- prediction ledger
 
 
 def _ticket_matches(game: str, ticket: List[int], drawn: List[int]) -> int:
-  if game in DIGIT_GAMES:  # positional digit matches
-    return sum(1 for a, b in zip(ticket, drawn) if a == b)
-  return len(set(ticket) & set(drawn))
+  return sum(right_numbers(game, ticket, drawn))
 
 
 def _random_expected(game: str) -> float:
@@ -1855,6 +2104,10 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
   _MAIN_PAGE_CACHE.clear()  # always use a fresh copy of the main results page
   os.makedirs(DATA_DIR, exist_ok=True)
   state = load_state()
+  saved = _saved_tickets()  # earlier recommendations, to compare with results
+  if not all(state[g]["checks"] for g in GAMES):
+    print("First run of this version: comparing past recommendations with"
+          " results. This takes a little longer than usual...")
 
   hists = {game: update_history(game, debug=debug) for game in GAMES}
   grade_predictions(hists)
@@ -1862,7 +2115,7 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
   out_rows = []
   for game, (gname, *_) in GAMES.items():
     hist = hists[game]
-    newly = learn(game, hist, state)
+    newly = learn(game, hist, state, saved)
     g = state[game]
 
     if not hist:
@@ -1870,8 +2123,15 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
       continue
     latest = hist[-1]
     window = window_before(hist, latest["date"], inclusive=True)
-    strengths = learned_strengths(g["log_w"])
-    combos, cues = build_tickets(window, game, strengths, tickets)
+    strengths = tuned_strengths(g)
+    combos, cues = build_tickets(
+        window,
+        game,
+        strengths,
+        tickets,
+        letter_method=best_method(g["letter_score"]),
+        super_method=best_method(g["super_score"]),
+    )
     target = latest["draw_no"] + 1
     log_predictions(game, target, combos)
 
@@ -1884,7 +2144,7 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
         "cue strength: "
         + ", ".join(f"{c} {v:.2f}" for c, v in strengths.items()),
         ledger_summary(game),
-    ])
+    ], review=review_lines(game, g))
     for c in combos:
       out_rows.append({
           "game": game,
@@ -1905,7 +2165,7 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
 def _backtest_game(args: Tuple[str, List[Dict], int, int]) -> Dict:
   """Replay past draws: predict each one using only earlier results."""
   game, hist, n_test, tickets = args
-  log_w = {k: 0.0 for k in EXPERTS}
+  g = _new_learner()
   skills, hits, best = [], [], 0
   cue_skill = {k: 0.0 for k in EXPERTS}
   usable = [
@@ -1918,17 +2178,16 @@ def _backtest_game(args: Tuple[str, List[Dict], int, int]) -> Dict:
   for i, (draw, window) in enumerate(usable):
     cues = window_cues(window, game)
     if i >= first_test:
-      strengths = learned_strengths(log_w)
+      strengths = tuned_strengths(g)
       skills.append(skill_score(cues, strengths, draw["nums"]))
       for k, e in EXPERTS.items():
         cue_skill[k] += skill_score(cues, e, draw["nums"])
-      m = [
-          _ticket_matches(game, t, draw["nums"])
-          for t in pick_tickets(cues, strengths, tickets)
-      ]
+      picks = pick_tickets(cues, strengths, tickets)
+      m = [_ticket_matches(game, t, draw["nums"]) for t in picks]
+      learn_from_tickets(g, game, cues, picks, draw["nums"])
       hits.append(float(np.mean(m)))
       best = max(best, max(m))
-    update_weights(log_w, cues, draw["nums"])
+    update_weights(g["log_w"], cues, draw["nums"])
   n = len(hits)
   chance = _random_expected(game)
   se = float(np.std(hits, ddof=1) / np.sqrt(n)) if n > 1 else 0.0
