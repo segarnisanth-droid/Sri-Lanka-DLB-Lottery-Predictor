@@ -1334,7 +1334,7 @@ def hot_items(draws: List[Dict], game: str) -> List[Dict]:
   return groups
 
 
-def hot_summary(draws: List[Dict], game: str, top: int = 10) -> List[str]:
+def hot_summary(draws: List[Dict], game: str, top: int = 12) -> List[str]:
   """The hot list for the printout: items above normal, hottest first."""
   lines = []
   for g in hot_items(draws, game):
