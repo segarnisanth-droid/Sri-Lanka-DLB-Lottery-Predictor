@@ -4,9 +4,9 @@
 
 ## 1. Overview
 
-A Python-based number predictor for DLB lotteries. It studies recent draws using several data sampling and trend methods, combines them into one view, and suggests 10 sets of numbers per game for the next draw.
+A Python-based number predictor for DLB lotteries. It measures four trend cues at each number position over the last 45 days, scores every possible combination, and suggests the 10 strongest sets of numbers per game for the next draw.
 
-The predictor adapts. After each new draw it checks which methods scored best and gives them more influence over the next prediction.
+The predictor adapts. After each new draw it checks which cues scored best for that lottery and gives them more influence over the next prediction.
 
 ## 2. Problem
 
@@ -14,12 +14,13 @@ People who play the lottery often choose numbers by habit, birthdays or guesswor
 
 ## 3. Product goal
 
-Give users a quick, data-driven way to choose their numbers, using many trend methods instead of one, and show openly how those predictions perform.
+Give users a quick, data-driven way to choose their numbers, using several trend cues instead of one, and show openly how those predictions perform.
 
 ### Goals
 
-- Find number trends in recent draws using multiple sampling methods.
-- Combine those methods into a single prediction.
+- Find number trends in recent draws, position by position, for each lottery.
+- Combine the four cues into a single score for every possible combination.
+- Give the same suggestions for the same results, with nothing picked at random.
 - Learn from every new draw and adjust automatically.
 - Compare performance with random picks, so users can judge the results themselves.
 
@@ -36,57 +37,67 @@ Give users a quick, data-driven way to choose their numbers, using many trend me
 
 ## 5. How the predictor finds a trend
 
-This is the core of the product. No single method decides the numbers. Each one looks at the data differently, and the learner combines them.
+This is the core of the product. DLB lists the main numbers from low to high, so the 1st number, 2nd number and so on each behave differently. The predictor studies every position separately.
 
-### 5.1 Sampling the data
+### 5.1 The four cues
 
-| Method | What it does |
+Each cue compares what happened in the last 45 days with what an even draw would produce at that position.
+
+| Cue | What it looks at | Example |
+|---|---|---|
+| **Hot numbers** | Numbers that came up repeatedly at the same position. Newer draws count more (half weight after 20 days). | 04 came first four times |
+| **Back-to-back pairs** | How often a number is followed by the next one up, and in which positions. | 24, 25 |
+| **Order** | The broad low-to-high range each position lands in. | 1st number usually 04-25 |
+| **Hovering range** | The narrow range a position has been in lately (half weight after 10 days), and how often numbers repeat from one draw to the next. | Around 30-36 |
+
+A trend with little evidence is pulled back towards "no trend", so one or two lucky results do not dominate.
+
+### 5.2 Learning how much each cue counts
+
+- 11 mixes of the four cues, such as "all cues" or "hot numbers only", each predict every draw using only the draws before it.
+- Each mix is scored on how much probability it gave to the numbers that came out. Older scores gradually fade.
+- The better a mix scores, the more it shapes the cue strengths for that lottery.
+- Every cue keeps a minimum strength of 0.5. Learning can raise or lower a cue but never switch it off.
+
+### 5.3 Choosing the suggestions
+
+Every possible combination is scored, and the strongest are chosen under these rules:
+
+| Rule | Detail |
 |---|---|
-| **Rolling 45-day window** | Uses only recent draws, so the trend stays current. |
-| **Recency weighting** | Samples the window four ways: all draws equal, or older draws losing half their weight every 7, 15 or 30 days. |
-| **Position-by-position analysis** | For digit games, studies each digit position separately. |
+| **Stay in the usual range** | Each number falls in the middle 70% of recent results for its position. Not used for digit games. |
+| **No repeats across suggestions** | A number is used once per position across the 10 suggestions, or twice in digit games. |
+| **No repeats from the last draw** | Numbers from the latest draw are left out. In digit games, the same digit is not used in the same position. |
+| **No double digits** | In digit games, the same digit never appears twice in a row. |
+| **Pairs follow the trend** | The share of suggestions with a back-to-back pair matches the share of recent draws that had one, in the positions where pairs have been landing. If there was any pair in the window, at least one suggestion has one. |
 
-### 5.2 Detecting the trend
+If a game has too few numbers to meet every rule, the limits are relaxed as little as possible.
 
-| Method | What it does |
-|---|---|
-| **Hot number scoring** | Favours numbers that appear more often, at three strengths: mild, medium and strong. |
-| **Bayesian smoothing** | Stops a few lucky appearances from looking like a strong trend, at three levels of caution. |
-| **Sum trend forecast** | Estimates the total of the next draw's numbers from the recent pattern of totals (AR(1) model plus a moving average). |
-
-### 5.3 Combining the methods
-
-The 4 recency weightings, 3 hot number strengths and 3 smoothing levels make **36 trend models**. A random baseline is added as a 37th for comparison.
-
-- Every model predicts each draw using only the draws before it.
-- Each is scored on how much probability it gave to the numbers that came out.
-- Better-scoring models gain influence, and older scores gradually fade (Bayesian model averaging with a forgetting factor).
-
-### 5.4 Producing the prediction
-
-- Numbers are sampled at random, with trending numbers more likely to be chosen.
-- For each suggestion, 12 candidate sets are drawn, and the one closest to the forecast total is kept.
-- Bonus letters, zodiac signs and super numbers are also sampled using recent trends.
-- The result is 10 different suggestions per game.
+**Bonus:** the five hottest letters or zodiac signs are rotated across the suggestions. Kapruka super numbers use the hot, order and hovering cues, with a different one on each suggestion.
 
 ```
-Recent draws -> 36 trend models + random baseline -> weighted mix -> 10 suggestions
+Last 45 days -> four cues per position -> score every combination -> 10 suggestions
                         ^                                                  |
                         +------------ learn from the next draw <-----------+
 ```
+
+### 5.4 Digit games
+
+Supiri Dhana Sampatha and Jaya Sampatha are digit games: digits 0-9 in a fixed order, not listed low to high. In all 533 draws checked (July 2025 to December 2026), Jaya Sampatha was the last four digits and the same letter as that day's Supiri Dhana Sampatha.
 
 ## 6. User experience
 
 1. The user runs the predictor once a day.
 2. It learns from any new draws.
 3. It prints 10 suggestions per game for the next draw.
-4. It shows the leading trend model, its weight, and performance against random picks.
+4. It shows the trends behind them (usual range, hovering range, hot numbers and pairs), the strength of each cue, and performance against random picks.
 
 ```bash
-pip install numpy pandas requests scipy
+pip install numpy pandas requests
 
-python3 dlb_lottery.py            # adaptive predictor (recommended)
-python3 dlb_lottery.py --fixed    # one fixed trend model, no learning
+python3 Lottery.py               # adaptive predictor (recommended)
+python3 Lottery.py --fixed       # all cues at equal strength, no learning
+python3 Lottery.py --backtest    # test the method on past draws
 ```
 
 Keep the `dlb_data/` folder between runs, because it holds what the predictor has learned.
@@ -97,9 +108,10 @@ Keep the `dlb_data/` folder between runs, because it holds what the predictor ha
 
 | Requirement | Why it matters |
 |---|---|
-| Use multiple trend models, not one | Avoids depending on a single view of the data |
+| Use all four cues, by position | Avoids depending on a single view of the data |
+| Same results give the same suggestions | Makes the output explainable and repeatable |
 | Score each draw before learning from it | Keeps the performance figures fair |
-| Adjust model weights after every new draw | Keeps predictions current |
+| Adjust cue strengths after every new draw | Keeps predictions current |
 | Save and grade every adaptive suggestion | Gives users a real track record |
 | Show results against random picks | Lets users judge the predictor honestly |
 
@@ -108,7 +120,24 @@ Keep the `dlb_data/` folder between runs, because it holds what the predictor ha
 - 10 suggestions are produced for every game on each daily run.
 - Every saved suggestion is graded once its draw result is available.
 - **Average matches** are reported against the number expected from random picks.
-- **Skill score** is reported on every run: 0 equals random, and above 0 is better than random. Because draws are random, a long-run score around or slightly below 0 is expected.
+- **Skill score** is reported on every run: 0 equals random, and above 0 is better than random. Because draws are random, and the cues stay switched on even when they do not predict, a long-run score slightly below 0 is expected.
+
+### Backtest results
+
+Average numbers matched per suggestion over the last 150 draws of each game (December 2026), using only earlier results for each prediction:
+
+| Lottery | Predictor | Random |
+|---|---|---|
+| Shanida Wasana | 0.201 | 0.200 |
+| Lagna Wasana | 0.266 | 0.258 |
+| Sasiri | 0.205 | 0.180 |
+| Ada Kotipathi | 0.210 | 0.211 |
+| Supiri Dhana Sampatha | 0.630 | 0.600 |
+| Super Ball | 0.178 | 0.200 |
+| Jaya Sampatha | 0.421 | 0.400 |
+| Kapruka | 0.223 | 0.213 |
+
+Overall this is about the same as random. Some games came out slightly above and some below, as luck would produce.
 
 ## 9. Risks and limitations
 
@@ -120,7 +149,7 @@ Keep the `dlb_data/` folder between runs, because it holds what the predictor ha
 ## 10. Possible future work
 
 - Test more window lengths, such as 30, 90 and 180 days
-- Add number pair and gap analysis
+- Study wider gaps between numbers, not only back-to-back pairs
 - Charts showing trends and performance over time
 - A simple web or mobile interface
 

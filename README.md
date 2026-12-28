@@ -35,7 +35,7 @@ Then it:
 
 Supiri Dhana Sampatha and Jaya Sampatha are digit games, so the low-to-high order limit does not apply to them.
 
-The [product requirements document](PRD%20%281%29.md) describes the earlier 36-model version.
+The [product requirements document](PRD%20%281%29.md) has the full details.
 
 ## Installation
 
