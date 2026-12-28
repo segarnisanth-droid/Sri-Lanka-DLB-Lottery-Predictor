@@ -99,20 +99,27 @@ Every run prints a hot list for each lottery, counted over the same 45 days:
 | **Hot super numbers** | Kapruka |
 
 - Each list shows up to 12 items, most hits first. Equal hits are ordered by the most recent.
-- Only items that came up more often than normal are listed, so some lists are shorter than 12. "Normal" is the average number of hits each item would get by chance, and is printed beside the list.
+- Only items that came up more often than normal are listed, so some lists are shorter than 12. "Normal" is the average number of hits each item would get by chance, and is printed at the top of the box.
 - The hot lists are for information and do not change the suggestions, which use the position-by-position cues in 5.1.
 
+- Each list has its own box above the tickets. Boxes are coloured in terminals that support it and use plain characters, so they stay readable elsewhere.
+
 ```
-HOT NUMBERS (normal: 2.4 times each)
-  75 x6  53 x6  16 x5  51 x5  69 x5  23 x4  05 x4  21 x4  41 x4  52 x4  61 x4  68 x4
+  +- HOT LETTERS (normal: 1.7 times each) -----------------------+
+  |  R x4   F x4   Z x3   G x3   C x3   K x3                     |
+  |  S x2   D x2   B x2   L x2   V x2   Q x2                     |
+  +--------------------------------------------------------------+
 ```
 
 ## 6. User experience
 
 1. The user runs the predictor once a day.
 2. It learns from any new draws.
-3. It prints 10 suggestions per game for the next draw.
-4. It shows the trends behind them (usual range, hovering range, pairs, and hot numbers, letters, star signs and super numbers), the strength of each cue, and performance against random picks.
+3. For each lottery it prints, in this order:
+   - the hot lists, each in its own box;
+   - the trends by position (usual range, hovering range, hot numbers and pairs);
+   - 10 suggestions for the next draw;
+   - what it has learned, the strength of each cue, and performance against random picks.
 
 ```bash
 pip install numpy pandas requests

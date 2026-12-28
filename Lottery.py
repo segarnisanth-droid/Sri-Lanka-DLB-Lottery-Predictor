@@ -1334,19 +1334,90 @@ def hot_items(draws: List[Dict], game: str) -> List[Dict]:
   return groups
 
 
-def hot_summary(draws: List[Dict], game: str, top: int = 12) -> List[str]:
-  """The hot list for the printout: items above normal, hottest first."""
+# --------------------------------------------------------------- printout
+
+# Plain ASCII boxes, so the layout also works where colours do not (such as the
+# VS Code Code Runner output panel) and on Windows with older encodings.
+LINE_WIDTH = 66
+HOT_TOP = 12  # most items shown in each hot box
+COLOURS = {
+    "title": "1;97;44",
+    "section": "1",
+    "numbers": "1;36",
+    "digits": "1;36",
+    "letters": "1;33",
+    "star signs": "1;35",
+    "super numbers": "1;32",
+    "ticket": "1",
+    "note": "2",
+}
+
+
+def _colour_on() -> bool:
+  """Colours only on a real terminal; NO_COLOR switches them off."""
+  if os.environ.get("NO_COLOR") or not sys.stdout.isatty():
+    return False
+  if os.name == "nt":
+    os.system("")  # turns on colour codes in the Windows console
+  return True
+
+
+def _paint(text: str, style: str, colour: bool) -> str:
+  return f"\033[{COLOURS[style]}m{text}\033[0m" if colour else text
+
+
+def hot_boxes(draws: List[Dict], game: str, colour: bool = False) -> List[str]:
+  """One separate box per hot list: items above normal, hottest first."""
+  inner = LINE_WIDTH - 6
   lines = []
   for g in hot_items(draws, game):
-    hot = [row for row in g["rows"] if row[1] > g["normal"]][:top]
-    lines.append(
-        f"  HOT {g['group'].upper()} (normal: {g['normal']:.1f} times each)"
-    )
-    lines.append("    " + "  ".join(f"{lab} x{hits}" for lab, hits, _ in hot))
+    hot = [r for r in g["rows"] if r[1] > g["normal"]][:HOT_TOP]
+    cells = [f"{lab} x{hits}" for lab, hits, _ in hot] or ["none"]
+    width = max(len(c) for c in cells) + 3
+    per_row = max(1, min(6, inner // width))
+    head = f"- HOT {g['group'].upper()} (normal: {g['normal']:.1f} times each) "
+    lines.append("  +" + _paint(head, g["group"], colour)
+                 + "-" * (inner + 2 - len(head)) + "+")
+    for i in range(0, len(cells), per_row):
+      row = "".join(c.ljust(width) for c in cells[i : i + per_row])
+      lines.append(
+          "  |  " + _paint(row.ljust(inner), g["group"], colour) + "|"
+      )
+    lines.append("  +" + "-" * (inner + 2) + "+")
   return lines
 
 
-def trend_report(draws: List[Dict], cues: Dict, game: str) -> List[str]:
+def print_game(
+    game: str,
+    draws: List[Dict],
+    cues: Dict,
+    combos: List[Dict],
+    notes: List[str],
+) -> None:
+  """Print one lottery: hot boxes, trends, tickets, then the small print."""
+  name, bonus_type = GAMES[game][0], GAMES[game][4]
+  colour = _colour_on()
+  target = draws[-1]["draw_no"] + 1
+  title = f"  {name.upper()}  |  draw #{target}  |  last {len(draws)} draws"
+  print("\n" + "=" * LINE_WIDTH)
+  print(_paint(title.ljust(LINE_WIDTH), "title", colour))
+  print("=" * LINE_WIDTH)
+  print("\n".join(hot_boxes(draws, game, colour)))
+  print("\n  " + _paint("TRENDS BY POSITION", "section", colour))
+  print("\n".join(trend_report(draws, cues)))
+  print("\n  " + _paint(f"TICKETS FOR DRAW #{target}", "section", colour))
+  for c in combos:
+    print(
+        f"  #{c['ticket']:02d}: "
+        + _paint(ticket_line(bonus_type, c), "ticket", colour)
+    )
+  if notes:
+    print()
+  for note in notes:
+    print("  " + _paint(note, "note", colour))
+
+
+def trend_report(draws: List[Dict], cues: Dict) -> List[str]:
   """Plain-language summary of the four cues for one lottery."""
   if not draws:
     return []
@@ -1375,7 +1446,6 @@ def trend_report(draws: List[Dict], cues: Dict, game: str) -> List[str]:
   lines.append(
       f"  Back-to-back pairs in {cues['pair_rate']:.0%} of draws ({slots})"
   )
-  lines.extend(hot_summary(draws, game))
   return lines
 
 
@@ -1438,7 +1508,7 @@ def run_all_8(
   _MAIN_PAGE_CACHE.clear()  # always use a fresh copy of the main results page
   strengths = {**{c: 1.0 for c in CUES}, **(strengths or {})}
   all_records = []
-  for gkey, (gname, _, _, _, bonus_type) in GAMES.items():
+  for gkey, (gname, *_) in GAMES.items():
     draws, _ = load_l45_window(
         data_dir=data_dir,
         game_key=gkey,
@@ -1454,10 +1524,8 @@ def run_all_8(
     combos, cues = build_tickets(
         draws, gkey, strengths, tickets, kapruka_super_max
     )
-    print(f"\n=== {gname} | L{days}d: {len(draws)} draws ===")
-    print("\n".join(trend_report(draws, cues, gkey)))
+    print_game(gkey, draws, cues, combos, notes=[])
     for c in combos:
-      print(f"  #{c['ticket']:02d}: {ticket_line(bonus_type, c)}")
       all_records.append({
           "game_key": gkey,
           "lottery": gname,
@@ -1792,7 +1860,7 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
   grade_predictions(hists)
 
   out_rows = []
-  for game, (gname, _, _, _, bonus_type) in GAMES.items():
+  for game, (gname, *_) in GAMES.items():
     hist = hists[game]
     newly = learn(game, hist, state)
     g = state[game]
@@ -1810,22 +1878,14 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
     skill = (
         g["mix_score_sum"] / g["mix_numbers"] if g["mix_numbers"] else 0.0
     )
-    print(
-        f"\n=== {gname} | for draw #{target} | L{WINDOW_DAYS}d:"
-        f" {len(window)} draws ==="
-    )
-    print(
-        f"  learned from {g['n_learned']} draws (+{newly} new) | skill vs"
-        f" random: {skill:+.4f} per number (0 = random)"
-    )
-    print(
-        "  cue strength: "
-        + ", ".join(f"{c} {v:.2f}" for c, v in strengths.items())
-        + f" | {ledger_summary(game)}"
-    )
-    print("\n".join(trend_report(window, cues, game)))
+    print_game(game, window, cues, combos, notes=[
+        f"learned from {g['n_learned']} draws (+{newly} new) | skill vs"
+        f" random: {skill:+.4f} per number (0 = random)",
+        "cue strength: "
+        + ", ".join(f"{c} {v:.2f}" for c, v in strengths.items()),
+        ledger_summary(game),
+    ])
     for c in combos:
-      print(f"  #{c['ticket']:02d}: {ticket_line(bonus_type, c)}")
       out_rows.append({
           "game": game,
           "lottery": gname,
