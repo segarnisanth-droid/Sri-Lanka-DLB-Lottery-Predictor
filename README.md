@@ -55,7 +55,7 @@ python3 Lottery.py --fixed       # all cues at equal strength, no learning
 python3 Lottery.py --backtest    # test the method on past draws
 ```
 
-On Windows, use `python` instead of `python3` if needed. Run it once a day after the draws are published, and keep the `dlb_data/` folder, because it stores what the predictor has learned.
+On Windows, use `python` instead of `python3` if needed. Each run shows the hot numbers, letters, star signs and super numbers for every lottery, followed by its suggestions. Run it once a day after the draws are published, and keep the `dlb_data/` folder, because it stores what the predictor has learned.
 
 ## Frequently asked questions
 

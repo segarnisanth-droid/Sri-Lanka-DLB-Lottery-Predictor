@@ -90,7 +90,7 @@ Supiri Dhana Sampatha and Jaya Sampatha are digit games: digits 0-9 in a fixed o
 1. The user runs the predictor once a day.
 2. It learns from any new draws.
 3. It prints 10 suggestions per game for the next draw.
-4. It shows the trends behind them (usual range, hovering range, hot numbers and pairs), the strength of each cue, and performance against random picks.
+4. It shows the trends behind them (usual range, hovering range, pairs, and hot numbers, letters, star signs and super numbers), the strength of each cue, and performance against random picks.
 
 ```bash
 pip install numpy pandas requests

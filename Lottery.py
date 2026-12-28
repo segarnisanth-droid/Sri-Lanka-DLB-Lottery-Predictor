@@ -1279,7 +1279,74 @@ def _hot_zone(draws: List[Dict], pos: int, cues: Dict) -> Tuple[int, int]:
   return start, start + width - 1
 
 
-def trend_report(draws: List[Dict], cues: Dict, bonus_type: str) -> List[str]:
+def hot_items(draws: List[Dict], game: str) -> List[Dict]:
+  """Hits for every number, letter, star sign and super number in one game.
+
+  One dict per group: its name, the normal number of hits per item in an even
+  draw, and (label, hits, last date) rows, most hits first. Equal hits are
+  ordered by the most recent. Numbers count in any position.
+  """
+  _, _, pick_count, max_ball, bonus_type = GAMES[game]
+  digit_mode = game in DIGIT_GAMES
+  n = len(draws)
+
+  def group(name, seen, n_items, hits_per_draw=1):
+    """seen: (label, date) for every hit."""
+    hits = Counter(label for label, _ in seen)
+    last = {}
+    for label, date in seen:
+      last[label] = max(date, last.get(label, ""))
+    rows = sorted(hits, key=str)
+    rows.sort(key=lambda lab: (hits[lab], last[lab]), reverse=True)
+    return {
+        "group": name,
+        "normal": n * hits_per_draw / n_items,
+        "rows": [(lab, hits[lab], last[lab]) for lab in rows],
+    }
+
+  numbers = [
+      (str(v) if digit_mode else f"{v:02d}", d["date"])
+      for d in draws
+      for v in d["nums"]
+  ]
+  n_vals = 10 if digit_mode else max_ball
+  groups = [
+      group("digits" if digit_mode else "numbers", numbers, n_vals, pick_count)
+  ]
+  if bonus_type == "none":
+    return groups
+  labels = ZODIACS if bonus_type == "zodiac" else LETTERS
+  bonus = [
+      (_split_kapruka(str(d["bonus"]).upper())[0], d["date"]) for d in draws
+  ]
+  groups.append(
+      group(
+          "star signs" if bonus_type == "zodiac" else "letters",
+          [b for b in bonus if b[0] in labels],
+          len(labels),
+      )
+  )
+  if bonus_type == "kapruka":
+    supers = [
+        (f"{d['nums'][0]:02d}", d["date"]) for d in super_number_draws(draws)
+    ]
+    groups.append(group("super numbers", supers, 40))
+  return groups
+
+
+def hot_summary(draws: List[Dict], game: str, top: int = 10) -> List[str]:
+  """The hot list for the printout: items above normal, hottest first."""
+  lines = []
+  for g in hot_items(draws, game):
+    hot = [row for row in g["rows"] if row[1] > g["normal"]][:top]
+    lines.append(
+        f"  HOT {g['group'].upper()} (normal: {g['normal']:.1f} times each)"
+    )
+    lines.append("    " + "  ".join(f"{lab} x{hits}" for lab, hits, _ in hot))
+  return lines
+
+
+def trend_report(draws: List[Dict], cues: Dict, game: str) -> List[str]:
   """Plain-language summary of the four cues for one lottery."""
   if not draws:
     return []
@@ -1302,16 +1369,13 @@ def trend_report(draws: List[Dict], cues: Dict, bonus_type: str) -> List[str]:
         f"  No.{pos + 1}: {usual}hovering"
         f" {pad(a)}-{pad(b)} | hot {hot_text(vals)} | last {pad(vals[-1])}"
     )
-  if bonus_type == "kapruka":
-    sup = [d["nums"][0] for d in super_number_draws(draws)]
-    if sup:
-      lines.append(f"  Super: hot {hot_text(sup)} | last {pad(sup[-1])}")
   slots = ", ".join(
       f"No.{i + 1}-{i + 2}: {c}" for i, c in enumerate(cues["seq_count"])
   )
   lines.append(
       f"  Back-to-back pairs in {cues['pair_rate']:.0%} of draws ({slots})"
   )
+  lines.extend(hot_summary(draws, game))
   return lines
 
 
@@ -1391,7 +1455,7 @@ def run_all_8(
         draws, gkey, strengths, tickets, kapruka_super_max
     )
     print(f"\n=== {gname} | L{days}d: {len(draws)} draws ===")
-    print("\n".join(trend_report(draws, cues, bonus_type)))
+    print("\n".join(trend_report(draws, cues, gkey)))
     for c in combos:
       print(f"  #{c['ticket']:02d}: {ticket_line(bonus_type, c)}")
       all_records.append({
@@ -1759,7 +1823,7 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
         + ", ".join(f"{c} {v:.2f}" for c, v in strengths.items())
         + f" | {ledger_summary(game)}"
     )
-    print("\n".join(trend_report(window, cues, bonus_type)))
+    print("\n".join(trend_report(window, cues, game)))
     for c in combos:
       print(f"  #{c['ticket']:02d}: {ticket_line(bonus_type, c)}")
       out_rows.append({
