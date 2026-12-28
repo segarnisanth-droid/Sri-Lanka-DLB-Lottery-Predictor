@@ -19,6 +19,7 @@ Give users a quick, data-driven way to choose their numbers, using several trend
 ### Goals
 
 - Find number trends in recent draws, position by position, for each lottery.
+- Show the hot numbers, letters, star signs and super numbers for each lottery on every run.
 - Combine the four cues into a single score for every possible combination.
 - Give the same suggestions for the same results, with nothing picked at random.
 - Learn from every new draw and adjust automatically.
@@ -85,6 +86,27 @@ Last 45 days -> four cues per position -> score every combination -> 10 suggesti
 
 Supiri Dhana Sampatha and Jaya Sampatha are digit games: digits 0-9 in a fixed order, not listed low to high. In all 533 draws checked (July 2025 to December 2026), Jaya Sampatha was the last four digits and the same letter as that day's Supiri Dhana Sampatha.
 
+### 5.5 Hot lists
+
+Every run prints a hot list for each lottery, counted over the same 45 days:
+
+| List | Lotteries |
+|---|---|
+| **Hot numbers** (any position) | Shanida Wasana, Lagna Wasana, Sasiri, Ada Kotipathi, Super Ball, Kapruka |
+| **Hot digits** (any position) | Supiri Dhana Sampatha, Jaya Sampatha |
+| **Hot letters** | All except Lagna Wasana and Sasiri |
+| **Hot star signs** | Lagna Wasana |
+| **Hot super numbers** | Kapruka |
+
+- Each list shows up to 12 items, most hits first. Equal hits are ordered by the most recent.
+- Only items that came up more often than normal are listed, so some lists are shorter than 12. "Normal" is the average number of hits each item would get by chance, and is printed beside the list.
+- The hot lists are for information and do not change the suggestions, which use the position-by-position cues in 5.1.
+
+```
+HOT NUMBERS (normal: 2.4 times each)
+  75 x6  53 x6  16 x5  51 x5  69 x5  23 x4  05 x4  21 x4  41 x4  52 x4  61 x4  68 x4
+```
+
 ## 6. User experience
 
 1. The user runs the predictor once a day.
@@ -113,6 +135,7 @@ Keep the `dlb_data/` folder between runs, because it holds what the predictor ha
 | Score each draw before learning from it | Keeps the performance figures fair |
 | Adjust cue strengths after every new draw | Keeps predictions current |
 | Save and grade every adaptive suggestion | Gives users a real track record |
+| Show the hot lists on every run, with the normal count | Lets users see what is trending and how unusual it is |
 | Show results against random picks | Lets users judge the predictor honestly |
 
 ## 8. Success measures
@@ -141,7 +164,7 @@ Overall this is about the same as random. Some games came out slightly above and
 
 ## 9. Risks and limitations
 
-- **Randomness:** a trend in past draws may be chance and may not continue.
+- **Randomness:** a trend in past draws may be chance and may not continue. Some items will always be above normal by luck, so a hot number is not more likely to come up next.
 - **Short-term luck:** a good run over a few draws does not prove the predictor works.
 - **Data source:** predictions depend on dlb.lk being available and keeping its current layout.
 - **Rule changes:** number ranges are set in the code and may need updating.
