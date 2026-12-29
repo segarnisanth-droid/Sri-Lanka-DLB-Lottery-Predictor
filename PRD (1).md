@@ -95,31 +95,59 @@ Last 45 days -> four cues per position -> score every combination -> 10 suggesti
 
 Supiri Dhana Sampatha and Jaya Sampatha are digit games: digits 0-9 in a fixed order, not listed low to high. In all 533 draws checked (July 2025 to December 2026), Jaya Sampatha was the last four digits and the same letter as that day's Supiri Dhana Sampatha.
 
-**Supiri Dhana Sampatha winnings.** This lottery pays for sequences, so its suggestions are checked against the official prize table, not by counting right digits:
+### 5.5 Checking winnings
 
-| Winning sequence | First digits (Rs.) | Last digits (Rs.) |
+Every suggestion is checked against the official prize table for its lottery, and every way it won is shown with the amount. A better prize replaces the smaller ones inside it, so "1 Number + Letter" is not also counted as "Letter". Totals count only the top prize on each ticket, because DLB does not say whether one ticket can collect several.
+
+**Number games** (numbers right in any position, Rs.)
+
+| Right | Ada Kotipathi, Shanida Wasana, Super Ball | Lagna Wasana | Kapruka | Sasiri |
+|---|---|---|---|---|
+| Letter or sign only | 40 | 40 | 40 | - |
+| 1 number | 40 | 40 | 40 | 40 |
+| 2 numbers | 200 | 200 | 200 | 400 |
+| 3 numbers | 4,000 | 2,000 | 4,000 | 200,000 |
+| 4 numbers | 2,000,000 | 1,000,000 | 2,000,000 | - |
+| 1 number + letter or sign | 200 | 120 | 200 | - |
+| 2 numbers + letter or sign | 2,000 | 400 | 2,000 | - |
+| 3 numbers + letter or sign | 200,000 | 20,000 | 200,000 | - |
+| 4 numbers + letter or sign | 50,000,000 | 3,000,000 | 10,000,000 | - |
+
+Kapruka also pays Rs. 40 for the super number, Rs. 10,000,000 for 4 numbers + super number, and Rs. 150,000,000 for 4 numbers + letter + super number.
+
+**Digit games** (digits right in an unbroken run, Rs.)
+
+| Right | Supiri Dhana Sampatha: first digits | Supiri Dhana Sampatha: last digits | Jaya Sampatha: last digits |
+|---|---|---|---|
+| 1 | 40 | 40 | - |
+| 2 | 120 | 200 | 1,000 |
+| 3 | 200 | 2,000 | 4,000 |
+| 4 | 2,000 | 20,000 | 50,000 (all) |
+| 5 | 100,000 | 100,000 | - |
+| All 6 | 2,500,000 | 2,500,000 | - |
+| All + letter | 20,000,000 | 20,000,000 | 250,000 |
+| Letter only | 40 | 40 | 80 |
+
+Supiri Dhana Sampatha also pays Rs. 500 for all 6 numbers in any order. A right digit outside a paid run wins nothing, and fine-tuning for these two lotteries credits only digits in a paid run.
+
+Jackpots are DLB's published starting amounts; the current ones can be higher. Source: [DLB lottery page](https://www.dlb.lk/lottery/en), December 2026.
+
+**Share of tickets that won any prize** (last 150 draws, 10 suggestions each)
+
+| Lottery | Predictor | Random |
 |---|---|---|
-| 1 number | 40 | 40 |
-| 2 numbers | 120 | 200 |
-| 3 numbers | 200 | 2,000 |
-| 4 numbers | 2,000 | 20,000 |
-| 5 numbers | 100,000 | 100,000 |
+| Shanida Wasana | 21.6% | 22.0% |
+| Lagna Wasana | 29.5% | 30.3% |
+| Sasiri | 18.9% | 17.3% |
+| Ada Kotipathi | 23.2% | 22.9% |
+| Supiri Dhana Sampatha | 22.7% | 22.1% |
+| Super Ball | 19.7% | 22.0% |
+| Jaya Sampatha | 4.7% | 4.8% |
+| Kapruka | 26.2% | 25.1% |
 
-| Other ways to win | Prize (Rs.) |
-|---|---|
-| English letter | 40 |
-| All 6 numbers in any order | 500 |
-| All 6 numbers | 2,500,000 |
-| All 6 numbers + letter | Jackpot, from 20,000,000 |
+Overall this is about the same as random, and most wins are the smallest prize.
 
-- Digits must be right in an unbroken run from the first digit or from the last digit. A right digit in the middle wins nothing.
-- Every way a ticket won is shown. Totals count only the top prize on each ticket.
-- Fine-tuning for this lottery credits only digits in a winning run.
-- About 22% of random tickets win something, nearly always Rs. 40. In the 150-draw backtest, 22.7% of suggestions won.
-
-Source: [DLB lottery page](https://www.dlb.lk/lottery/en), December 2026.
-
-### 5.5 Hot lists
+### 5.6 Hot lists
 
 Every run prints a hot list for each lottery, counted over the same 45 days:
 
@@ -199,7 +227,7 @@ Average numbers matched per suggestion over the last 150 draws of each game (Dec
 | Ada Kotipathi | 0.211 | 0.211 |
 | Supiri Dhana Sampatha | 0.637 | 0.600 |
 | Super Ball | 0.183 | 0.200 |
-| Jaya Sampatha | 0.425 | 0.400 |
+| Jaya Sampatha | 0.419 | 0.400 |
 | Kapruka | 0.223 | 0.213 |
 
 Overall this is about the same as random. Some games came out slightly above and some below, as luck would produce.
@@ -210,7 +238,7 @@ Overall this is about the same as random. Some games came out slightly above and
 - **Fine-tuning:** it adapts to past results, but in testing it did not make the suggestions better than random.
 - **Short-term luck:** a good run over a few draws does not prove the predictor works.
 - **Data source:** predictions depend on dlb.lk being available and keeping its current layout.
-- **Rule changes:** number ranges and the Supiri Dhana Sampatha prizes are set in the code and may need updating.
+- **Rule changes:** number ranges and prize tables are set in the code and may need updating.
 
 ## 10. Possible future work
 

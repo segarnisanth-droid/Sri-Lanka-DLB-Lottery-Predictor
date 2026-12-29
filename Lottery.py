@@ -136,18 +136,48 @@ GAMES: Dict[str, Tuple[str, List[int], int, int, str]] = {
 # Games whose "balls" are positional digits 0-9 that may repeat.
 DIGIT_GAMES = {"dhana_sampatha", "jaya_sampatha"}
 
-# Prize tables (Rs.) for games won by sequence: digits must be right in an
-# unbroken run from the first digit or from the last digit. A right digit in the
-# middle wins nothing. Source: https://www.dlb.lk/lottery/en (December 2026).
-# "jackpot" is the starting amount; the real one grows until it is won.
+# Official prize tables in Rs. Source: https://www.dlb.lk/lottery/en
+# (December 2026). Jackpots are starting amounts; the real ones can be higher.
+#
+# Sequence games: digits must be right in an unbroken run from the first digit
+# ("first") or from the last digit ("last"). Other right digits win nothing.
 SEQUENCE_PRIZES: Dict[str, Dict] = {
     "dhana_sampatha": {
         "first": {1: 40, 2: 120, 3: 200, 4: 2_000, 5: 100_000},
         "last": {1: 40, 2: 200, 3: 2_000, 4: 20_000, 5: 100_000},
         "all": 2_500_000,
-        "jackpot": 20_000_000,
+        "all_letter": 20_000_000,
         "any_order": 500,
         "letter": 40,
+    },
+    # Only runs from the last digit pay, from 2 digits up.
+    "jaya_sampatha": {
+        "first": {},
+        "last": {2: 1_000, 3: 4_000},
+        "all": 50_000,
+        "all_letter": 250_000,
+        "letter": 80,
+    },
+}
+# Number games: how many main numbers are right, in any position. "bonus" is
+# with the letter or star sign as well (0 = letter or sign only).
+_FOUR_NUMBERS = {1: 40, 2: 200, 3: 4_000, 4: 2_000_000}
+_FOUR_NUMBERS_LETTER = {0: 40, 1: 200, 2: 2_000, 3: 200_000, 4: 50_000_000}
+NUMBER_PRIZES: Dict[str, Dict] = {
+    "ada_kotipathi": {"numbers": _FOUR_NUMBERS, "bonus": _FOUR_NUMBERS_LETTER},
+    "shanida_wasana": {"numbers": _FOUR_NUMBERS, "bonus": _FOUR_NUMBERS_LETTER},
+    "super_ball": {"numbers": _FOUR_NUMBERS, "bonus": _FOUR_NUMBERS_LETTER},
+    "lagna_wasana": {
+        "numbers": {1: 40, 2: 200, 3: 2_000, 4: 1_000_000},
+        "bonus": {0: 40, 1: 120, 2: 400, 3: 20_000, 4: 3_000_000},
+    },
+    "sasiri": {"numbers": {1: 40, 2: 400, 3: 200_000}, "bonus": {}},
+    "kapruka": {
+        "numbers": _FOUR_NUMBERS,
+        "bonus": {**_FOUR_NUMBERS_LETTER, 4: 10_000_000},
+        "super": 40,
+        "all_super": 10_000_000,
+        "all_letter_super": 150_000_000,
     },
 }
 
@@ -1777,49 +1807,110 @@ def _runs(ticket: List[int], drawn: List[int]) -> Tuple[int, int]:
   return first, last
 
 
-def winning_numbers(
+def _paid_runs(
     game: str, ticket: List[int], drawn: List[int]
-) -> List[bool]:
-  """Which numbers count towards a win (sequence games: only the runs)."""
-  if game not in SEQUENCE_PRIZES:
-    return right_numbers(game, ticket, drawn)
-  first, last = _runs(ticket, drawn)
-  k = len(ticket)
-  return [i < first or i >= k - last for i in range(k)]
-
-
-def prizes_won(
-    game: str, ticket: List[int], drawn: List[int], letter_right: bool
-) -> List[Tuple[str, int]]:
-  """Every way a ticket won, as (name, Rs.), biggest first.
-
-  Longer runs replace shorter ones: First 3 is not also listed as First 2.
-  """
+) -> Dict[str, int]:
+  """Longest run from each end that wins a prize (0 = none)."""
   table = SEQUENCE_PRIZES[game]
   k = len(ticket)
   first, last = _runs(ticket, drawn)
   if first == k:
-    if letter_right:
-      return [(f"JACKPOT: All {k} Numbers + Letter", table["jackpot"])]
-    return [(f"All {k} Numbers", table["all"])]
-  wins = []
-  for side, run in (("first", first), ("last", last)):
-    if run:
-      name = f"{side.title()} {run} Numbers" if run > 1 else f"{side.title()} Number"
-      wins.append((name, table[side][run]))
-  if sorted(ticket) == sorted(drawn):
-    wins.append((f"All {k} Numbers in any order", table["any_order"]))
-  if letter_right:
-    wins.append(("English Letter", table["letter"]))
+    return {"first": k, "last": k}
+  return {
+      "first": first if first in table["first"] else 0,
+      "last": last if last in table["last"] else 0,
+  }
+
+
+def winning_numbers(
+    game: str, ticket: List[int], drawn: List[int]
+) -> List[bool]:
+  """Which numbers count towards a win (sequence games: only paid runs)."""
+  if game not in SEQUENCE_PRIZES:
+    return right_numbers(game, ticket, drawn)
+  runs, k = _paid_runs(game, ticket, drawn), len(ticket)
+  return [i < runs["first"] or i >= k - runs["last"] for i in range(k)]
+
+
+def prizes_won(
+    game: str,
+    ticket: List[int],
+    drawn: List[int],
+    letter_right: bool,
+    super_right: bool = False,
+) -> List[Tuple[str, int]]:
+  """Every way a ticket won by the official table, as (name, Rs.), top first.
+
+  A better prize replaces the smaller ones inside it: First 3 is not also
+  listed as First 2, and 1 Number + Letter is not also listed as Letter.
+  """
+  k = len(ticket)
+  if game in SEQUENCE_PRIZES:
+    wins = _sequence_prizes(game, ticket, drawn, letter_right)
+  else:
+    table = NUMBER_PRIZES[game]
+    n = sum(right_numbers(game, ticket, drawn))
+    sign = "Zodiac Sign" if GAMES[game][4] == "zodiac" else "Letter"
+    name = "1 Number" if n == 1 else f"{n} Numbers"
+    if n == k and super_right and letter_right:
+      return [(f"JACKPOT: {name} + {sign} + Super", table["all_letter_super"])]
+    wins = []
+    if letter_right and n in table["bonus"]:
+      label = f"{name} + {sign}" if n else sign
+      if n == k and "super" not in table:
+        label = f"JACKPOT: {label}"
+      wins.append((label, table["bonus"][n]))
+    elif n:
+      wins.append((name, table["numbers"][n]))
+    if super_right:
+      wins = [w for w in wins if n < k]
+      wins.append(
+          (f"{name} + Super", table["all_super"])
+          if n == k
+          else ("Super Number", table["super"])
+      )
   return sorted(wins, key=lambda w: -w[1])
 
 
-def _random_win_chance() -> float:
-  """Chance that a random ticket wins any sequence-game prize.
+def _sequence_prizes(
+    game: str, ticket: List[int], drawn: List[int], letter_right: bool
+) -> List[Tuple[str, int]]:
+  table, k = SEQUENCE_PRIZES[game], len(ticket)
+  runs = _paid_runs(game, ticket, drawn)
+  if runs["first"] == k:
+    if letter_right:
+      return [(f"JACKPOT: All {k} Numbers + Letter", table["all_letter"])]
+    return [(f"All {k} Numbers", table["all"])]
+  wins = []
+  for side, run in runs.items():
+    if run:
+      name = f"{run} Numbers" if run > 1 else "Number"
+      wins.append((f"{side.title()} {name}", table[side][run]))
+  if "any_order" in table and sorted(ticket) == sorted(drawn):
+    wins.append((f"All {k} Numbers in any order", table["any_order"]))
+  if letter_right:
+    wins.append(("Letter", table["letter"]))
+  return wins
 
-  First digit, last digit or letter right. "Any order" adds under 0.1%.
+
+def _random_win_chance(game: str) -> float:
+  """Chance that a random ticket wins any prize in this game.
+
+  Leaves out Dhana Sampatha's "any order" prize, which adds under 0.1%.
   """
-  return 1.0 - 0.9 * 0.9 * (1.0 - 1.0 / len(LETTERS))
+  _, _, pick_count, max_ball, bonus_type = GAMES[game]
+  if game in SEQUENCE_PRIZES:
+    lose = 1.0
+    for side in ("first", "last"):
+      if SEQUENCE_PRIZES[game][side]:
+        lose *= 1.0 - 0.1 ** min(SEQUENCE_PRIZES[game][side])
+  else:
+    lose = comb(max_ball - pick_count, pick_count) / comb(max_ball, pick_count)
+  if bonus_type != "none":
+    lose *= 1.0 - 1.0 / len(ZODIACS if bonus_type == "zodiac" else LETTERS)
+  if bonus_type == "kapruka":
+    lose *= 1.0 - 1.0 / 40
+  return 1.0 - lose
 
 
 def learn_from_tickets(
@@ -2013,74 +2104,53 @@ def _check(game: str, draw: Dict, tickets: List[Dict], was_saved: bool) -> Dict:
         "letter": t_letter if t_letter and t_letter == letter else "",
         "super": t_sup if t_sup is not None and t_sup == sup else None,
     })
-    if game in SEQUENCE_PRIZES:
-      rows[-1]["wins"] = prizes_won(
-          game, t["nums"], draw["nums"], bool(rows[-1]["letter"])
-      )
   return {
       "draw_no": draw["draw_no"],
       "date": draw["date"],
       "drawn": draw["nums"],
       "bonus": draw["bonus"],
       "saved": was_saved,
-      "average": float(np.mean([sum(r["right"]) for r in rows])),
       "rows": rows,
   }
 
 
-def _best_prize(row: Dict) -> int:
-  return row["wins"][0][1] if row["wins"] else 0
-
-
-def _prize_lines(checks: List[Dict]) -> List[str]:
+def _prize_lines(game: str, checks: List[Dict]) -> List[str]:
   """Winning tickets of the last draw, by the official prize table."""
-  last = checks[-1]
-  winners = [r for r in last["rows"] if r["wins"]]
-  winners.sort(key=lambda r: -_best_prize(r))
-  lines = []
-  for r in winners:
-    marked = " ".join(
-        f"[{n}]" if ok else f" {n} " for n, ok in zip(r["nums"], r["right"])
-    )
-    lines.append(f"  #{r['ticket']:02d} {marked}")
-    lines.extend(f"        {name}: Rs. {rs:,}" for name, rs in r["wins"])
-  if not winners:
-    lines.append("  no winning ticket")
-  lines.append(
-      f"Winning tickets: {len(winners)} of {len(last['rows'])} | top prize on"
-      f" each: Rs. {sum(_best_prize(r) for r in winners):,} in total"
-  )
-  rows = [r for c in checks for r in c["rows"]]
-  lines.append(
-      f"Last {len(checks)} draws: {np.mean([bool(r['wins']) for r in rows]):.0%}"
-      f" of tickets won | random: {_random_win_chance():.0%}"
-  )
-  return lines
-
-
-def _match_lines(game: str, checks: List[Dict]) -> List[str]:
-  """Tickets of the last draw with right numbers."""
-  last = checks[-1]
   pad = (lambda v: str(v)) if game in DIGIT_GAMES else (lambda v: f"{v:02d}")
-  hits = [
-      r for r in last["rows"] if any(r["right"]) or r["letter"] or r["super"]
-  ]
-  hits.sort(key=lambda r: -sum(r["right"]))
+
+  def wins_of(check: Dict) -> List[List[Tuple[str, int]]]:
+    return [
+        prizes_won(
+            game,
+            r["nums"],
+            check["drawn"],
+            bool(r["letter"]),
+            r["super"] is not None,
+        )
+        for r in check["rows"]
+    ]
+
+  last = checks[-1]
+  winners = [(r, w) for r, w in zip(last["rows"], wins_of(last)) if w]
+  winners.sort(key=lambda rw: -rw[1][0][1])
   lines = []
-  for r in hits:
+  for r, wins in winners:
     marked = " ".join(
         f"[{pad(n)}]" if ok else f" {pad(n)} "
         for n, ok in zip(r["nums"], r["right"])
     )
-    extra = f" + {r['letter']}" if r["letter"] else ""
-    extra += f" + super {r['super']:02d}" if r["super"] else ""
-    lines.append(f"  #{r['ticket']:02d} {marked}  {sum(r['right'])} right{extra}")
-  if not hits:
-    lines.append("  no ticket had a right number")
-  average = np.mean([c["average"] for c in checks])
+    won = ", ".join(f"{name} Rs. {rs:,}" for name, rs in wins)
+    lines.append(f"  #{r['ticket']:02d} {marked}  {won}")
+  if not winners:
+    lines.append("  no winning ticket")
   lines.append(
-      f"Per ticket: {last['average']:.2f} right | last {len(checks)}"
-      f" draws: {average:.2f} | random: {_random_expected(game):.2f}"
+      f"Winning tickets: {len(winners)} of {len(last['rows'])} | top prize on"
+      f" each: Rs. {sum(w[0][1] for _, w in winners):,} in total"
+  )
+  every = [bool(w) for c in checks for w in wins_of(c)]
+  lines.append(
+      f"Last {len(checks)} draws: {np.mean(every):.0%} of tickets won"
+      f" | random: {_random_win_chance(game):.0%}"
   )
   return lines
 
@@ -2099,10 +2169,7 @@ def review_lines(game: str, g: Dict) -> List[str]:
   ]
   if not last["saved"]:
     lines.append("(no saved tickets for this draw: replayed instead)")
-  if game in SEQUENCE_PRIZES:
-    lines.extend(_prize_lines(g["checks"]))
-  else:
-    lines.extend(_match_lines(game, g["checks"]))
+  lines.extend(_prize_lines(game, g["checks"]))
   n_saved = sum(c["saved"] for c in g["checks"])
   lines.append(
       f"  ({n_saved} with saved tickets, {len(g['checks']) - n_saved} replayed)"
@@ -2139,22 +2206,19 @@ def _random_expected(game: str) -> float:
 
 
 def _add_prizes(scores: pd.DataFrame) -> pd.DataFrame:
-  """Fill in the winning ways and top prize for sequence games.
+  """Fill in the winning ways and top prize for every graded ticket.
 
   Works from the saved tickets and results, so tickets graded by an older
   version get their prizes too.
   """
   won, prize = [], []
   for _, r in scores.iterrows():
-    if r["game"] not in SEQUENCE_PRIZES:
-      won.append("")
-      prize.append(None)
-      continue
     wins = prizes_won(
         r["game"],
         [int(x) for x in str(r["ticket_nums"]).split()],
         [int(x) for x in str(r["drawn_nums"]).split()],
         str(r["bonus_hit"]) == "True",
+        str(r["super_hit"]) == "True",
     )
     won.append(" + ".join(name for name, _ in wins))
     prize.append(wins[0][1] if wins else 0)
@@ -2198,7 +2262,7 @@ def grade_predictions(hists: Dict[str, List[Dict]]) -> None:
   scores = pd.DataFrame(rows)
   if os.path.exists(SCORE_PATH):
     old = pd.read_csv(SCORE_PATH)
-    if not rows and "prize_rs" in old:
+    if not rows and "prize_rs" in old and old["prize_rs"].notna().all():
       return
     scores = pd.concat([old, scores], ignore_index=True) if rows else old
   if not scores.empty:
@@ -2232,15 +2296,10 @@ def ledger_summary(game: str) -> str:
   df = df[df["game"] == game]
   if df.empty:
     return "graded tickets: none yet"
-  if game in SEQUENCE_PRIZES:
-    return (
-        f"your saved tickets: {len(df)} | won {(df['prize_rs'] > 0).mean():.0%}"
-        f" vs random {_random_win_chance():.0%} | prizes Rs."
-        f" {int(df['prize_rs'].sum()):,}"
-    )
   return (
-      f"graded tickets: {len(df)} | avg matches {df['matches'].mean():.2f}"
-      f" vs random {df['random_expected'].iloc[0]:.2f}"
+      f"your saved tickets: {len(df)} | won {(df['prize_rs'] > 0).mean():.0%}"
+      f" vs random {_random_win_chance(game):.0%} | prizes Rs."
+      f" {int(df['prize_rs'].sum()):,}"
   )
 
 
@@ -2338,12 +2397,12 @@ def _backtest_game(args: Tuple[str, List[Dict], int, int]) -> Dict:
           super_method=best_method(g["super_score"]),
       )
       picks = [c["nums"] for c in combos]
-      if game in SEQUENCE_PRIZES:
-        wins.extend(
-            bool(prizes_won(game, c["nums"], draw["nums"],
-                            c["bonus"] == draw["bonus"]))
-            for c in combos
-        )
+      rows = _check(game, draw, combos, was_saved=False)["rows"]
+      wins.extend(
+          bool(prizes_won(game, r["nums"], draw["nums"], bool(r["letter"]),
+                          r["super"] is not None))
+          for r in rows
+      )
       m = [_ticket_matches(game, t, draw["nums"]) for t in picks]
       learn_from_tickets(g, game, cues, picks, draw["nums"])
       hits.append(float(np.mean(m)))
@@ -2363,7 +2422,7 @@ def _backtest_game(args: Tuple[str, List[Dict], int, int]) -> Dict:
       "skill_per_draw": round(float(np.mean(skills)), 4) if n else None,
       "best_mix": max(cue_skill, key=cue_skill.get),
       "won": f"{np.mean(wins):.1%}" if wins else "-",
-      "won_random": f"{_random_win_chance():.1%}" if wins else "-",
+      "won_random": f"{_random_win_chance(game):.1%}",
   }
 
 

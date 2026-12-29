@@ -31,7 +31,7 @@ Then it:
 1. **Scores every possible combination** and keeps the strongest 10 that share no numbers. Nothing is picked at random, so the same results always give the same suggestions.
 2. **Makes every suggestion unique.** No two suggestions for a game share a main number, letter, zodiac sign or super number. Digit games have only ten digits, so there two suggestions may match in one position at most. Numbers from the latest draw are left out.
 3. **Follows the pair trend.** The share of suggestions with a back-to-back pair matches the share of recent draws that had one.
-4. **Learns from its own results.** Each run compares its earlier suggestions with the actual results, finds which cues the right numbers came from, and fine-tunes the next suggestions for that lottery. The comparison is printed on every run. Supiri Dhana Sampatha is checked against its official prize table (first and last digits in sequence, letter, and any order).
+4. **Learns from its own results.** Each run compares its earlier suggestions with the actual results, finds which cues the right numbers came from, and fine-tunes the next suggestions for that lottery. The comparison is printed on every run. Every lottery is checked against its official DLB prize table, with the prize shown for each winning ticket.
 
 Supiri Dhana Sampatha and Jaya Sampatha are digit games, so the low-to-high order limit does not apply to them.
 
