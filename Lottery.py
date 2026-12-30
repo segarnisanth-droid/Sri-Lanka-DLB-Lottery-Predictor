@@ -181,6 +181,18 @@ NUMBER_PRIZES: Dict[str, Dict] = {
     },
 }
 
+TICKET_PRICE = 40  # Rs., normal draws
+
+# Tickets suggested per game. Lagna Wasana gets one per star sign: with all 12
+# signs covered, one ticket always has the right sign.
+DEFAULT_TICKETS = 10
+TICKETS_PER_GAME = {"lagna_wasana": 12}
+
+
+def ticket_count(game: str) -> int:
+  return TICKETS_PER_GAME.get(game, DEFAULT_TICKETS)
+
+
 GAME_SLUGS: Dict[str, List[str]] = {
     "shanida_wasana": ["shanida-wasana", "shanida"],
     "lagna_wasana": ["lagna-wasana", "lagna"],
@@ -1158,7 +1170,10 @@ def _pair_plan(cues: Dict, tickets: int) -> List[int]:
 
 
 def pick_tickets(
-    cues: Dict, strengths: Dict[str, float], tickets: int
+    cues: Dict,
+    strengths: Dict[str, float],
+    tickets: int,
+    cover: Tuple[int, ...] = (),
 ) -> List[List[int]]:
   """The highest-scoring tickets, without repeating numbers.
 
@@ -1167,6 +1182,9 @@ def pick_tickets(
   - Numbers from the latest draw are left out (digit games: the same digit in
     the same position).
   - Digit games: no digit twice in a row, such as 5 5.
+  - cover: digit positions where one right digit wins a prize. There every
+    digit is used once per ten tickets, including the latest one, so one of
+    the ten always wins.
   Back-to-back pairs such as 24,25 follow the window's trend: the share of
   tickets with a pair matches the share of draws that had one, and the pairs
   sit in the slots (1st-2nd, 2nd-3rd, ...) where they have been landing.
@@ -1180,7 +1198,7 @@ def pick_tickets(
   allowed = np.ones(table.shape[1], dtype=bool)
   for pos in range(k):
     score += unary[pos][table[pos]]
-    if cues["last"] is not None:
+    if cues["last"] is not None and pos not in cover:
       old = cues["last"][pos] if digit_mode else cues["last"]
       allowed &= ~np.isin(table[pos], old)
     if digit_mode and pos:
@@ -1194,6 +1212,7 @@ def pick_tickets(
   max_shared = 1 if digit_mode else 0
   # Fewest uses per number that still leaves enough numbers to go round.
   use_cap = -(-tickets // (cues["n_vals"] - 1)) if digit_mode else 1
+  cover_cap = -(-tickets // cues["n_vals"])
   chosen: List[Tuple[float, List[int]]] = []
   used = np.zeros((k, cues["n_vals"]), dtype=int)
 
@@ -1215,7 +1234,7 @@ def pick_tickets(
     """Candidates that keep every rule against the tickets chosen so far."""
     ok = np.ones(cand.shape[1], dtype=bool)
     for pos in range(k):
-      ok &= (used[pos] < cap)[cand[pos]]
+      ok &= (used[pos] < (cover_cap if pos in cover else cap))[cand[pos]]
     for _, t in chosen:
       ok &= overlap(cand, t) <= limit
     return ok
@@ -1333,6 +1352,44 @@ def pick_bonuses(
 
 
 # ----------------------------------------------------------------- report
+
+
+def cover_positions(game: str) -> Tuple[int, ...]:
+  """Digit positions where a single right digit already wins a prize."""
+  table = SEQUENCE_PRIZES.get(game)
+  if not table:
+    return ()
+  ends = (("first", 0), ("last", GAMES[game][2] - 1))
+  return tuple(pos for side, pos in ends if 1 in table[side])
+
+
+def shopping_rules(game: str) -> List[str]:
+  """What to look for at the counter, where tickets are already printed."""
+  bonus_type = GAMES[game][4]
+  if game == "dhana_sampatha":
+    n, rule = 10, "10 different FIRST digits (0 to 9)"
+  elif bonus_type == "zodiac":
+    n, rule = len(ZODIACS), f"{len(ZODIACS)} different star signs"
+  else:
+    n = 0
+    if game == "jaya_sampatha":
+      rule = "a different letter and different last 2 digits on each"
+    else:
+      rule = "no number on more than one ticket"
+      if bonus_type != "none":
+        rule += ", all letters different"
+      if bonus_type == "kapruka":
+        rule += ",\nall super numbers different"
+  lines = ["Can't find these exact tickets? Choose tickets for this draw with:"]
+  lines += [f"  {part}" for part in rule.split("\n")]
+  if n:
+    lines.append(
+        f"{n} such tickets always win at least one prize, but it may be only"
+    )
+    lines.append(
+        f"Rs. 40. They cost Rs. {n * TICKET_PRICE}, so this is not a profit."
+    )
+  return lines
 
 
 def _hot_zone(draws: List[Dict], pos: int, cues: Dict) -> Tuple[int, int]:
@@ -1489,6 +1546,8 @@ def print_game(
         f"  #{c['ticket']:02d}: "
         + _paint(ticket_line(bonus_type, c), "ticket", colour)
     )
+  print("\n  " + _paint("AT THE COUNTER", "section", colour))
+  print("\n".join("  " + line for line in shopping_rules(game)))
   if notes:
     print()
   for note in notes:
@@ -1531,19 +1590,22 @@ def build_tickets(
     draws: List[Dict],
     game: str,
     strengths: Dict[str, float],
-    tickets: int = 10,
+    tickets: Optional[int] = None,
     super_max: int = 40,
     letter_method: str = "last 3 weeks",
     super_method: str = "all cues",
 ) -> Tuple[List[Dict], Dict]:
+  """Suggested tickets for the next draw (ticket_count(game) by default)."""
   _, _, pick_count, max_ball, bonus_type = GAMES[game]
   digit_mode = game in DIGIT_GAMES
+  tickets = tickets or ticket_count(game)
   cues = measure_cues(draws, pick_count, max_ball, digit_mode)
   bonuses = pick_bonuses(
       draws, bonus_type, tickets, super_max, letter_method, super_method
   )
+  picks = pick_tickets(cues, strengths, tickets, cover_positions(game))
   combos = []
-  for i, nums in enumerate(pick_tickets(cues, strengths, tickets)):
+  for i, nums in enumerate(picks):
     combos.append({
         "ticket": i + 1,
         "bonus": bonuses[i],
@@ -1577,7 +1639,7 @@ def ticket_line(bonus_type: str, combo: Dict) -> str:
 
 
 def run_all_8(
-    tickets: int = 10,
+    tickets: Optional[int] = None,
     pages: int = 12,
     days: int = 45,
     strengths: Optional[Dict[str, float]] = None,
@@ -2306,7 +2368,7 @@ def ledger_summary(game: str) -> str:
 # ----------------------------------------------------------------- main
 
 
-def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
+def run_daily(tickets: Optional[int] = None, debug: bool = False) -> pd.DataFrame:
   _MAIN_PAGE_CACHE.clear()  # always use a fresh copy of the main results page
   os.makedirs(DATA_DIR, exist_ok=True)
   state = load_state()
@@ -2368,11 +2430,11 @@ def run_daily(tickets: int = 10, debug: bool = False) -> pd.DataFrame:
 # ------------------------------------------------------------- backtest
 
 
-def _backtest_game(args: Tuple[str, List[Dict], int, int]) -> Dict:
+def _backtest_game(args: Tuple[str, List[Dict], int, Optional[int]]) -> Dict:
   """Replay past draws: predict each one using only earlier results."""
   game, hist, n_test, tickets = args
   g = _new_learner(game)
-  skills, hits, wins, best = [], [], [], 0
+  skills, hits, wins, draw_won, best = [], [], [], [], 0
   cue_skill = {k: 0.0 for k in EXPERTS}
   usable = [
       (d, w)
@@ -2398,11 +2460,13 @@ def _backtest_game(args: Tuple[str, List[Dict], int, int]) -> Dict:
       )
       picks = [c["nums"] for c in combos]
       rows = _check(game, draw, combos, was_saved=False)["rows"]
-      wins.extend(
+      won = [
           bool(prizes_won(game, r["nums"], draw["nums"], bool(r["letter"]),
                           r["super"] is not None))
           for r in rows
-      )
+      ]
+      wins.extend(won)
+      draw_won.append(any(won))
       m = [_ticket_matches(game, t, draw["nums"]) for t in picks]
       learn_from_tickets(g, game, cues, picks, draw["nums"])
       hits.append(float(np.mean(m)))
@@ -2423,10 +2487,13 @@ def _backtest_game(args: Tuple[str, List[Dict], int, int]) -> Dict:
       "best_mix": max(cue_skill, key=cue_skill.get),
       "won": f"{np.mean(wins):.1%}" if wins else "-",
       "won_random": f"{_random_win_chance(game):.1%}",
+      "any_ticket_won": f"{np.mean(draw_won):.1%}" if draw_won else "-",
   }
 
 
-def run_backtest(n_test: int = 150, tickets: int = 10) -> pd.DataFrame:
+def run_backtest(
+    n_test: int = 150, tickets: Optional[int] = None
+) -> pd.DataFrame:
   """Test the method on the last n_test draws of each game.
 
   z is the difference from random in standard errors: between -2 and +2 means
@@ -2453,7 +2520,7 @@ if __name__ == "__main__":
   if "--backtest" in sys.argv:
     run_backtest()
   elif "--fixed" in sys.argv:
-    run_all_8(tickets=10, data_dir=DATA_DIR)
+    run_all_8(data_dir=DATA_DIR)
   else:
     # Daily learner (recommended). Run once a day after the draws are out.
-    run_daily(tickets=10)
+    run_daily()

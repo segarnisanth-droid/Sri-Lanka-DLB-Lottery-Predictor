@@ -1,6 +1,6 @@
 # Sri Lanka DLB Lottery Predictor
 
-An open-source **DLB lottery number predictor** for Sri Lanka, written in Python. It studies the last 45 days of draws using four trend cues, learns from every new result, and suggests 10 sets of numbers per game for the next draw.
+An open-source **DLB lottery number predictor** for Sri Lanka, written in Python. It studies the last 45 days of draws using four trend cues, learns from every new result, and suggests 10 sets of numbers per game for the next draw (12 for Lagna Wasana, one per star sign).
 
 > **Please note:** This tool does not guarantee wins. Lottery draws are random, and past trends have not been shown to improve the odds. This is an unofficial project, not affiliated with the Development Lotteries Board (DLB).
 
@@ -28,10 +28,12 @@ It uses a rolling 45-day window and looks at each position (1st number, 2nd numb
 
 Then it:
 
-1. **Scores every possible combination** and keeps the strongest 10 that share no numbers. Nothing is picked at random, so the same results always give the same suggestions.
-2. **Makes every suggestion unique.** No two suggestions for a game share a main number, letter, zodiac sign or super number. Digit games have only ten digits, so there two suggestions may match in one position at most. Numbers from the latest draw are left out.
+1. **Scores every possible combination** and keeps the strongest ones that share no numbers. Nothing is picked at random, so the same results always give the same suggestions.
+2. **Makes every suggestion unique.** No two suggestions for a game share a main number, letter, zodiac sign or super number. Digit games have only ten digits, so there two suggestions may match in one position at most. Numbers from the latest draw are left out, except for the first and last digits in Supiri Dhana Sampatha.
 3. **Follows the pair trend.** The share of suggestions with a back-to-back pair matches the share of recent draws that had one.
 4. **Learns from its own results.** Each run compares its earlier suggestions with the actual results, finds which cues the right numbers came from, and fine-tunes the next suggestions for that lottery. The comparison is printed on every run. Every lottery is checked against its official DLB prize table, with the prize shown for each winning ticket.
+5. **Covers the small prizes.** The 10 Supiri Dhana Sampatha suggestions use every first digit and every last digit once, and the 12 Lagna Wasana suggestions use every star sign once. One of them always wins a prize, but it may be only Rs. 40, far less than the set costs.
+6. **Prints rules for the counter.** Paper tickets are pre-printed, so the exact suggestions are often not on sale. Each game shows a simple rule for choosing from the tickets that are.
 
 Supiri Dhana Sampatha and Jaya Sampatha are digit games, so the low-to-high order limit does not apply to them.
 

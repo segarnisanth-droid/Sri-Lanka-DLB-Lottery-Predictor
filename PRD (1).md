@@ -4,7 +4,7 @@
 
 ## 1. Overview
 
-A Python-based number predictor for DLB lotteries. It measures four trend cues at each number position over the last 45 days, scores every possible combination, and suggests the 10 strongest sets of numbers per game for the next draw.
+A Python-based number predictor for DLB lotteries. It measures four trend cues at each number position over the last 45 days, scores every possible combination, and suggests the 10 strongest sets of numbers per game for the next draw (12 for Lagna Wasana).
 
 The predictor adapts. After each new draw it checks which cues scored best for that lottery and gives them more influence over the next prediction.
 
@@ -60,7 +60,7 @@ A trend with little evidence is pulled back towards "no trend", so one or two lu
 - The better a mix scores, the more it shapes the cue strengths for that lottery.
 - Every cue keeps a minimum strength of 0.5 before the fine-tuning below. Learning can raise or lower a cue but never switch it off.
 
-**Fine-tuning from its own recommendations.** On every run, each new result is compared with the 10 suggestions made for that draw:
+**Fine-tuning from its own recommendations.** On every run, each new result is compared with the suggestions made for that draw:
 
 1. The numbers that were right are compared with all the numbers suggested.
 2. If the right numbers scored higher than usual on a cue, that cue gains strength. If they scored lower, it loses strength.
@@ -77,7 +77,9 @@ Every possible combination is scored, and the strongest are chosen under these r
 |---|---|
 | **Stay in the usual range** | Each number falls in the middle 70% of recent results for its position. If those numbers run out, the range is widened. Not used for digit games. |
 | **Every suggestion is unique** | No two suggestions for a game share a main number. Digit games have only ten digits, so there two suggestions may match in one position at most. |
-| **No repeats from the last draw** | Numbers from the latest draw are left out. In digit games, the same digit is not used in the same position. |
+| **No repeats from the last draw** | Numbers from the latest draw are left out. In digit games, the same digit is not used in the same position, except where the next rule applies. |
+| **Cover the ends in Supiri Dhana Sampatha** | One right first or last digit already wins, so the 10 suggestions use each first digit once and each last digit once. |
+| **Cover the signs in Lagna Wasana** | 12 suggestions, one per star sign. |
 | **No double digits** | In digit games, the same digit never appears twice in a row. |
 | **Pairs follow the trend** | The share of suggestions with a back-to-back pair matches the share of recent draws that had one, in the positions where pairs have been landing. If there was any pair in the window, at least one suggestion has one. |
 
@@ -86,10 +88,14 @@ If a game has too few numbers to meet every rule, the limits are relaxed as litt
 **Bonus:** each suggestion gets a different letter or zodiac sign, hottest first. Kapruka super numbers use the hot, order and hovering cues, also with a different one on each suggestion.
 
 ```
-Last 45 days -> four cues per position -> score every combination -> 10 suggestions
+Last 45 days -> four cues per position -> score every combination -> suggestions   
                         ^                                                  |
                         +------------ learn from the next draw <-----------+
 ```
+
+**What the coverage rules do.** One suggestion in each of these two sets always wins a prize. Before the change, 10 Supiri Dhana Sampatha suggestions had about an 88% chance of at least one prize (measured with equal cue strengths), against 92% for random tickets. The sure prize may be only Rs. 40, while the set costs Rs. 400 (Supiri Dhana Sampatha) or Rs. 480 (Lagna Wasana). The average return does not change, and winning the full stake back becomes less likely than with random tickets.
+
+**Rules for the counter.** Paper tickets are pre-printed, so each game also prints a simple rule for choosing from the tickets on sale, such as "10 different first digits".
 
 ### 5.4 Digit games
 
@@ -132,20 +138,20 @@ Supiri Dhana Sampatha also pays Rs. 500 for all 6 numbers in any order. A right 
 
 Jackpots are DLB's published starting amounts; the current ones can be higher. Source: [DLB lottery page](https://www.dlb.lk/lottery/en), December 2026.
 
-**Share of tickets that won any prize** (last 150 draws, 10 suggestions each)
+**Share of tickets that won any prize** (last 150 draws, all suggestions for each draw)
 
-| Lottery | Predictor | Random |
-|---|---|---|
-| Shanida Wasana | 21.6% | 22.0% |
-| Lagna Wasana | 29.5% | 30.3% |
-| Sasiri | 18.9% | 17.3% |
-| Ada Kotipathi | 23.2% | 22.9% |
-| Supiri Dhana Sampatha | 22.7% | 22.1% |
-| Super Ball | 19.7% | 22.0% |
-| Jaya Sampatha | 4.7% | 4.8% |
-| Kapruka | 26.2% | 25.1% |
+| Lottery | Predictor | Random | Draws with at least one winning suggestion |
+|---|---|---|---|
+| Shanida Wasana | 21.7% | 22.0% | 96.0% |
+| Lagna Wasana (12 suggestions) | 30.4% | 30.3% | 100% |
+| Sasiri | 18.8% | 17.3% | 97.3% |
+| Ada Kotipathi | 23.1% | 22.9% | 96.7% |
+| Supiri Dhana Sampatha | 22.3% | 22.1% | 100% |
+| Super Ball | 19.8% | 22.0% | 94.0% |
+| Jaya Sampatha | 4.7% | 4.8% | 42.7% |
+| Kapruka | 26.4% | 25.1% | 97.3% |
 
-Overall this is about the same as random, and most wins are the smallest prize.
+Per suggestion this is about the same as random, and most wins are the smallest prize.
 
 ### 5.6 Hot lists
 
@@ -180,7 +186,8 @@ Every run prints a hot list for each lottery, counted over the same 45 days:
    - the hot lists, each in its own box;
    - the trends by position (usual range, hovering range, hot numbers and pairs);
    - its last suggestions against the actual result, and how each cue was fine-tuned;
-   - 10 suggestions for the next draw;
+   - 10 suggestions for the next draw (12 for Lagna Wasana);
+   - a rule for choosing among the tickets on sale;
    - what it has learned, the strength of each cue, and performance against random picks.
 
 ```bash
@@ -210,7 +217,8 @@ Keep the `dlb_data/` folder between runs, because it holds what the predictor ha
 
 ## 8. Success measures
 
-- 10 suggestions are produced for every game on each daily run.
+- 10 suggestions (12 for Lagna Wasana) are produced for every game on each daily run.
+- One suggestion for Supiri Dhana Sampatha and one for Lagna Wasana wins a prize in every draw.
 - Every saved suggestion is graded once its draw result is available.
 - **Average matches** are reported against the number expected from random picks.
 - **Skill score** is reported on every run: 0 equals random, and above 0 is better than random. Because draws are random, and the cues stay switched on even when they do not predict, a long-run score slightly below 0 is expected.
@@ -221,13 +229,13 @@ Average numbers matched per suggestion over the last 150 draws of each game (Dec
 
 | Lottery | Predictor | Random |
 |---|---|---|
-| Shanida Wasana | 0.195 | 0.200 |
-| Lagna Wasana | 0.250 | 0.258 |
+| Shanida Wasana | 0.197 | 0.200 |
+| Lagna Wasana | 0.256 | 0.258 |
 | Sasiri | 0.199 | 0.180 |
-| Ada Kotipathi | 0.211 | 0.211 |
-| Supiri Dhana Sampatha | 0.637 | 0.600 |
+| Ada Kotipathi | 0.209 | 0.211 |
+| Supiri Dhana Sampatha | 0.635 | 0.600 |
 | Super Ball | 0.183 | 0.200 |
-| Jaya Sampatha | 0.419 | 0.400 |
+| Jaya Sampatha | 0.420 | 0.400 |
 | Kapruka | 0.223 | 0.213 |
 
 Overall this is about the same as random. Some games came out slightly above and some below, as luck would produce.
