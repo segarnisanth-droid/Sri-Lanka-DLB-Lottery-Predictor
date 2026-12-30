@@ -183,14 +183,7 @@ NUMBER_PRIZES: Dict[str, Dict] = {
 
 TICKET_PRICE = 40  # Rs., normal draws
 
-# Tickets suggested per game. Lagna Wasana gets one per star sign: with all 12
-# signs covered, one ticket always has the right sign.
-DEFAULT_TICKETS = 10
-TICKETS_PER_GAME = {"lagna_wasana": 12}
-
-
-def ticket_count(game: str) -> int:
-  return TICKETS_PER_GAME.get(game, DEFAULT_TICKETS)
+TICKETS = 10  # suggestions per game
 
 
 GAME_SLUGS: Dict[str, List[str]] = {
@@ -1368,15 +1361,15 @@ def shopping_rules(game: str) -> List[str]:
   bonus_type = GAMES[game][4]
   if game == "dhana_sampatha":
     n, rule = 10, "10 different FIRST digits (0 to 9)"
-  elif bonus_type == "zodiac":
-    n, rule = len(ZODIACS), f"{len(ZODIACS)} different star signs"
   else:
     n = 0
     if game == "jaya_sampatha":
       rule = "a different letter and different last 2 digits on each"
     else:
       rule = "no number on more than one ticket"
-      if bonus_type != "none":
+      if bonus_type == "zodiac":
+        rule += ", all star signs different"
+      elif bonus_type != "none":
         rule += ", all letters different"
       if bonus_type == "kapruka":
         rule += ",\nall super numbers different"
@@ -1595,10 +1588,10 @@ def build_tickets(
     letter_method: str = "last 3 weeks",
     super_method: str = "all cues",
 ) -> Tuple[List[Dict], Dict]:
-  """Suggested tickets for the next draw (ticket_count(game) by default)."""
+  """Suggested tickets for the next draw (TICKETS by default)."""
   _, _, pick_count, max_ball, bonus_type = GAMES[game]
   digit_mode = game in DIGIT_GAMES
-  tickets = tickets or ticket_count(game)
+  tickets = tickets or TICKETS
   cues = measure_cues(draws, pick_count, max_ball, digit_mode)
   bonuses = pick_bonuses(
       draws, bonus_type, tickets, super_max, letter_method, super_method
